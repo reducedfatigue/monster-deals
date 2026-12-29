@@ -606,7 +606,41 @@
       border-top: 1px solid var(--surface-line);
     }
 
-    .offer-toggle { margin-top: 12px; }
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      width: 100%;
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--accent-soft-text);
+      font-size: 0.84rem;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
+    }
+    .nav-btn:hover { border-color: var(--accent); filter: brightness(1.06); }
+    .nav-btn:focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .nav-btn.is-fallback {
+      border-color: var(--surface-border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .nav-btn.is-fallback:hover { background: var(--surface-hover); }
+    .nav-btn-icon { width: 15px; height: 15px; flex-shrink: 0; }
+    .nav-btn-dist { font-weight: 600; opacity: 0.9; }
+
+    .offer-toggle { margin-top: 8px; }
     .offer-toggle-btn {
       list-style: none;
       display: flex;
@@ -765,7 +799,7 @@
   <script>
     const THEME_STORAGE_KEY = 'monster_deals_theme_v1';
     const LOC_STORAGE_KEY = 'monster_deals_location_v2';
-    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v6';
+    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v7';
     const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const VALID_RADII = [15, 25, 50, 100];
     const GPS_TARGET_ACCURACY_M = 250;
@@ -1700,6 +1734,29 @@
       return `<span class="store-logo" style="--logo-bg:${escapeHtml(meta.bg)};--logo-fg:${escapeHtml(meta.fg)};" aria-hidden="true"><span class="store-logo-fallback">${escapeHtml(meta.abbr)}</span>${imgTag}</span>`;
     }
 
+    function buildNavButtonHtml(storeName) {
+      const coord = osmNearestCoords[storeName];
+      const hasValidCoord = Array.isArray(coord) && coord.length >= 2 && isInGermany(Number(coord[0]), Number(coord[1]));
+      const dist = osmDistances[storeName];
+      const iconSvg = '<svg class="nav-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>';
+
+      if (hasValidCoord) {
+        const lat = Number(coord[0]).toFixed(6);
+        const lon = Number(coord[1]).toFixed(6);
+        const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
+        const distPart = typeof dist === 'number'
+          ? ` <span class="nav-btn-dist">· ~${escapeHtml(fmtDist(dist))}</span>`
+          : '';
+        return `<a class="nav-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" aria-label="Navigation zum nächsten ${escapeHtml(storeName)} starten">${iconSvg}<span>Zum nächsten Markt${distPart}</span></a>`;
+      }
+
+      const query = locationState && locationState.label && locationState.label !== 'Aktueller Standort'
+        ? `${storeName} nahe ${locationState.label}`
+        : `${storeName} in der Nähe`;
+      const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+      return `<a class="nav-btn is-fallback" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(storeName)} in Google Maps suchen">${iconSvg}<span>Nächsten Markt in Maps suchen</span></a>`;
+    }
+
     function inferShopTypesForUnknown(storeName) {
       const k = normalizeStoreKey(storeName);
       if (/getr(ä|ae)nk|trink|durst|flasch|bier|wein/i.test(k)) return SHOP_BEVERAGES;
@@ -2120,25 +2177,35 @@
         if (cache.latKey !== lat.toFixed(3) || cache.lonKey !== lon.toFixed(3)) return null;
         if (Number(cache.queryRadiusKm) < radiusKm) return null;
         if (!cache.distances || typeof cache.distances !== 'object') return null;
-        const out = {};
+        const distances = {};
+        const coords = {};
+        const cachedCoords = cache.coords && typeof cache.coords === 'object' ? cache.coords : {};
         for (const s of stores) {
           if (!Object.prototype.hasOwnProperty.call(cache.distances, s)) return null;
           if (typeof cache.distances[s] === 'number' && cache.distances[s] > MAX_PLAUSIBLE_DE_KM) return null;
-          out[s] = cache.distances[s];
+          distances[s] = cache.distances[s];
+          if (typeof distances[s] === 'number') {
+            const c = cachedCoords[s];
+            if (!Array.isArray(c) || c.length < 2 || !isInGermany(Number(c[0]), Number(c[1]))) {
+              return null;
+            }
+            coords[s] = [Number(c[0]), Number(c[1])];
+          }
         }
-        return out;
+        return { distances, coords };
       } catch (e) {
         return null;
       }
     }
 
-    function writeOsmCache(lat, lon, queryRadiusKm, distances) {
+    function writeOsmCache(lat, lon, queryRadiusKm, distances, coords) {
       storageSet(OSM_CACHE_KEY, JSON.stringify({
         latKey: lat.toFixed(3),
         lonKey: lon.toFixed(3),
         queryRadiusKm,
         ts: Date.now(),
         distances,
+        coords,
       }));
     }
 
@@ -2436,7 +2503,7 @@
         if (bad) {
           osmStatus = 'error';
           osmDistances = {};
-          osmNearestCoords = localCoords;
+          osmNearestCoords = {};
           osmErrorMsg = `Unplausible Entfernung (${fmtDist(bad.dist)}) – Standort: ${fmtCoord(locationState.lat, locationState.lon)} (${locationState.geoSource}) | ${bad.store}: ${bad.storeCoordStr}. Alle Angebote bleiben sichtbar.`;
           setLocButtonsBusy(false);
           render();
@@ -2455,11 +2522,12 @@
       if (!forceRefresh) {
         const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, missing);
         if (cached) {
-          const merged = { ...localFound, ...cached };
-          const bad = detectImplausibleDistances(merged, localCoords);
+          const merged = { ...localFound, ...cached.distances };
+          const mergedCoords = { ...localCoords, ...cached.coords };
+          const bad = detectImplausibleDistances(merged, mergedCoords);
           if (!bad) {
             osmDistances = merged;
-            osmNearestCoords = localCoords;
+            osmNearestCoords = mergedCoords;
             osmStatus = 'ready';
             osmErrorMsg = '';
             distanceSourceLabel = hasLocal ? 'Filial-Cache + Live-Cache' : 'Live-Cache';
@@ -2487,7 +2555,7 @@
         if (bad) {
           osmStatus = 'error';
           osmDistances = {};
-          osmNearestCoords = mergedCoords;
+          osmNearestCoords = {};
           osmErrorMsg = `Unplausible Entfernung (${fmtDist(bad.dist)}) – Standort: ${fmtCoord(locationState.lat, locationState.lon)} (${locationState.geoSource}) | ${bad.store}: ${bad.storeCoordStr}. Alle Angebote bleiben sichtbar.`;
           return;
         }
@@ -2495,7 +2563,7 @@
         osmNearestCoords = mergedCoords;
         uncheckedStores = result.failedStores;
         if (result.completeForCache) {
-          writeOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, result.distances);
+          writeOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, result.distances, result.coords);
         }
         if (uncheckedStores.length) {
           osmStatus = 'partial';
@@ -2515,6 +2583,7 @@
         } else {
           osmStatus = 'error';
           osmDistances = {};
+          osmNearestCoords = {};
           osmErrorMsg = `Umkreisprüfung gerade nicht erreichbar${reason} – es werden alle Angebote gezeigt.`;
         }
       } finally {
@@ -2954,6 +3023,7 @@
               </div>
             </div>
             ${tiersHtml}
+            ${buildNavButtonHtml(d.store)}
             ${imgHtml}
             <div class="card-meta">
               <span>${validityLabel(d)}</span>
