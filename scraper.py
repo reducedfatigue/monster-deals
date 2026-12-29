@@ -24,13 +24,14 @@ FALLBACK_MODELS = [
     "gemini-4-hydrogen",
 ]
 
-# Laufzeit-Begrenzungen, damit GitHub Actions nicht über Minuten hängenbleibt
-VISION_TIMEOUT_SEC = 25
-VISION_MAX_ATTEMPTS = 1
-VISION_MAX_CANDIDATES_PER_STORE = 2
-VISION_TOTAL_BUDGET_SEC = 110
-IMAGE_DOWNLOAD_TIMEOUT_SEC = 10
-DETAIL_PAGE_TIMEOUT_SEC = 10
+# Ausreichend Luft für Denkmodelle bei gleichzeitigem Deckel gegen Endlosläufe
+VISION_TIMEOUT_SEC = 45
+VISION_MAX_ATTEMPTS = 2
+VISION_RETRY_WAIT_SEC = 4
+VISION_MAX_CANDIDATES_PER_STORE = 3
+VISION_TOTAL_BUDGET_SEC = 210
+IMAGE_DOWNLOAD_TIMEOUT_SEC = 15
+DETAIL_PAGE_TIMEOUT_SEC = 15
 FALLBACK_TIMEOUT_SEC = 10
 
 FALLBACK_URLS = [
@@ -1250,7 +1251,6 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         if not re.search(r"\d+[.,]\d{2}", text):
             continue
 
-        # Muss sich konkret auf Monster Energy beziehen (nicht auf andere Produkte aus Nachbarabschnitten)
         visible_text_low = f"{text} {alt} {title}".lower()
         href_path_low = urlsplit(href).path.lower() if href else ""
         offer_has_monster = (
@@ -1352,8 +1352,8 @@ def get_vision_models(primary_model: str) -> list:
     return models
 
 
-def all_models_unavailable(primary_model: str, exhausted_models: set, unavailable_models: set) -> bool:
-    blocked = exhausted_models | unavailable_models
+def all_models_unavailable(primary_model: str, exhausted_models: set, model_failures: dict) -> bool:
+    blocked = exhausted_models | {m for m, cnt in model_failures.items() if cnt >= 2}
     models = get_vision_models(primary_model)
     return not models or all(m in blocked for m in models)
 
@@ -1370,7 +1370,7 @@ def analyze_single_image_with_gemini(
     valid_from,
     valid_until,
     exhausted_models: set,
-    unavailable_models: set,
+    model_failures: dict,
     vision_deadline: float,
 ):
     api_key, primary_model = get_vision_config()
@@ -1389,7 +1389,7 @@ def analyze_single_image_with_gemini(
     }
 
     models_to_try = get_vision_models(primary_model)
-    for model in models_to_try:
+    for idx, model in enumerate(models_to_try):
         remaining_sec = vision_deadline - time.monotonic()
         if remaining_sec <= 1:
             print("      Vision-Zeitbudget für diesen Lauf erreicht – breche ab.")
@@ -1397,19 +1397,25 @@ def analyze_single_image_with_gemini(
 
         label = model_log_label(model, primary_model)
         if model in exhausted_models:
-            print(f"      Überspringe {label} (Kontingent in diesem Lauf erschöpft).")
+            print(f"      Überspringe {label} (Kontingent/Modell in diesem Lauf nicht verfügbar).")
             continue
-        if model in unavailable_models:
-            print(f"      Überspringe {label} (in diesem Lauf bereits überlastet/Timeout).")
+        if model_failures.get(model, 0) >= 2:
+            print(f"      Überspringe {label} (in diesem Lauf bereits 2× überlastet/Timeout).")
             continue
 
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        req_timeout = max(5, min(VISION_TIMEOUT_SEC, int(remaining_sec)))
+        max_attempts = VISION_MAX_ATTEMPTS if idx == 0 else 1
 
-        for _ in range(VISION_MAX_ATTEMPTS):
+        for attempt in range(1, max_attempts + 1):
+            remaining_sec = vision_deadline - time.monotonic()
+            if remaining_sec <= 1:
+                print("      Vision-Zeitbudget für diesen Lauf erreicht – breche ab.")
+                return "budget", None
+            req_timeout = max(10, min(VISION_TIMEOUT_SEC, int(remaining_sec)))
+
             t_call = time.monotonic()
             try:
-                print(f"      Sende an {label} (Timeout {req_timeout}s)...")
+                print(f"      Sende an {label} (Versuch {attempt}/{max_attempts}, Timeout {req_timeout}s)...")
                 resp = requests.post(
                     endpoint,
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
@@ -1417,16 +1423,17 @@ def analyze_single_image_with_gemini(
                     timeout=req_timeout,
                 )
             except requests.exceptions.Timeout:
-                print(f"      Timeout ({req_timeout}s) bei {label} -> überspringe Modell für den Rest des Laufs.")
-                unavailable_models.add(model)
+                model_failures[model] = model_failures.get(model, 0) + 1
+                print(f"      Timeout ({req_timeout}s) bei {label} (Fehler {model_failures[model]}/2) -> wechsle Modell.")
                 break
             except requests.exceptions.RequestException as e:
-                print(f"      Verbindungsfehler bei {label}: {e}")
-                unavailable_models.add(model)
+                model_failures[model] = model_failures.get(model, 0) + 1
+                print(f"      Verbindungsfehler bei {label} (Fehler {model_failures[model]}/2): {e}")
                 break
 
             elapsed = time.monotonic() - t_call
             if resp.status_code == 200:
+                model_failures.pop(model, None)
                 try:
                     raw_text = extract_gemini_text(resp.json())
                     items = parse_gemini_json(raw_text)
@@ -1474,10 +1481,10 @@ def analyze_single_image_with_gemini(
                 )
                 return "ok", item
 
-            if resp.status_code == 429:
+            if resp.status_code in (429, 404):
                 err_preview = " ".join(resp.text.split())[:800]
-                print(f"      API-Fehler 429 bei {label} ({elapsed:.1f}s): {err_preview}")
-                print(f"::warning::Kontingent erschöpft (HTTP 429) bei {label} -> wechsle auf nächstes Modell.")
+                print(f"      API-Fehler {resp.status_code} bei {label} ({elapsed:.1f}s): {err_preview}")
+                print(f"::warning::HTTP {resp.status_code} bei {label} -> wechsle auf nächstes Modell.")
                 exhausted_models.add(model)
                 break
 
@@ -1487,10 +1494,18 @@ def analyze_single_image_with_gemini(
                 print(f"::warning::API-Key abgelehnt (HTTP {resp.status_code}) – bitte GEMINI_API_KEY prüfen.")
                 return "fatal", None
 
-            if resp.status_code in (404, 500, 502, 503, 504):
+            if resp.status_code in (500, 502, 503, 504):
+                model_failures[model] = model_failures.get(model, 0) + 1
                 err_preview = " ".join(resp.text.split())[:350]
-                print(f"      API-Fehler {resp.status_code} bei {label} ({elapsed:.1f}s): {err_preview}")
-                unavailable_models.add(model)
+                print(f"      API-Fehler {resp.status_code} bei {label} ({elapsed:.1f}s, Fehler {model_failures[model]}/2): {err_preview}")
+                if (
+                    attempt < max_attempts
+                    and model_failures[model] < 2
+                    and (vision_deadline - time.monotonic()) > (VISION_RETRY_WAIT_SEC + 10)
+                ):
+                    print(f"      Kurzer zweiter Versuch in {VISION_RETRY_WAIT_SEC}s...")
+                    time.sleep(VISION_RETRY_WAIT_SEC)
+                    continue
                 break
 
             err_preview = " ".join(resp.text.split())[:500]
@@ -1506,7 +1521,7 @@ def analyze_store_candidates(
     other_folder_ids: set,
     other_img_bases: set,
     exhausted_models: set,
-    unavailable_models: set,
+    model_failures: dict,
     vision_deadline: float,
 ):
     store = card["store"]
@@ -1551,7 +1566,7 @@ def analyze_store_candidates(
             card.get("valid_from"),
             card.get("valid_until"),
             exhausted_models,
-            unavailable_models,
+            model_failures,
             vision_deadline,
         )
         if status == "ok" and item:
@@ -1613,7 +1628,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
 
         has_vision = bool(api_key and primary_model)
         exhausted_models = set()
-        unavailable_models = set()
+        model_failures = {}
         vision_deadline = time.monotonic() + VISION_TOTAL_BUDGET_SEC
         results = []
 
@@ -1652,7 +1667,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             if has_vision:
                 if time.monotonic() >= vision_deadline:
                     print("    (Vision-Zeitbudget aufgebraucht – behalte Detailbild für nächsten Lauf.)")
-                elif all_models_unavailable(primary_model, exhausted_models, unavailable_models):
+                elif all_models_unavailable(primary_model, exhausted_models, model_failures):
                     print("    (Alle Vision-Modelle in diesem Lauf überlastet/erschöpft – behalte Detailbild.)")
                 else:
                     v_status, vision_item, fallback_img = analyze_store_candidates(
@@ -1661,7 +1676,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                         other_folder_ids,
                         other_img_bases,
                         exhausted_models,
-                        unavailable_models,
+                        model_failures,
                         vision_deadline,
                     )
                     if v_status == "ok" and vision_item:
@@ -1707,7 +1722,6 @@ def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = 
     if INACTIVE_FALLBACK_RE.search(text):
         return None
 
-    # Monster muss im Block selbst stehen (nicht nur in der allgemeinen Seiten-URL!)
     if monster_verified is False:
         return None
     if monster_verified is None and "monster" not in text.lower():
@@ -1717,7 +1731,6 @@ def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = 
     if not store:
         return None
 
-    # Strenge Gültigkeitsprüfung: ohne konkretes Ablaufdatum >= heute kein Fallback-Treffer
     v_from, v_until = parse_date_range(text, today=today)
     if not v_until:
         v_until = first_capture(SINGLE_DATE_RE, text)
@@ -1963,45 +1976,48 @@ def run_self_test():
     ):
         print(f"  {sample!r} -> {matched_stores(sample)}")
 
-    # Sicherstellen, dass Schein-Angebote auf Fallback-Seiten blockiert werden
     assert parse_fallback_text(
         "REWE letzte Aktion 0,99 € letzte Woche. kein Angebot verfügbar.",
         store_hint="REWE",
         url="https://www.aktionspreis.de/angebote/rewe/monster-0-5l",
         today=today,
         monster_verified=True,
-    ) is None, "REWE 'letzte Aktion' darf nicht durchrutschen"
+    ) is None
     assert parse_fallback_text(
         "EDEKA in 3 Tagen gültig, bis 01.01.2027. 0,99 € bald gültig.",
         store_hint="EDEKA",
         url="https://www.aktionspreis.de/angebote/edeka/monster-0-5l",
         today=today,
         monster_verified=True,
-    ) is None, "EDEKA 'bald gültig' darf nicht durchrutschen"
+    ) is None
     assert parse_fallback_text(
         "E-Center Red Bull Energy Drink 0,99 € gültig bis 02.01.2027",
         store_hint="E-Center",
         url="https://www.aktionspreis.de/angebote/monster-energy-0-5l",
         today=today,
         monster_verified=False,
-    ) is None, "Nicht-Monster darf nicht durchrutschen"
+    ) is None
     assert parse_fallback_text(
         "REWE Monster Energy 0,5 l 0,99 €",
         store_hint="REWE",
         url="https://www.supermarktcheck.de/suche/?q=Monster+Energy",
         today=today,
         monster_verified=True,
-    ) is None, "Ohne Ablaufdatum darf nicht durchrutschen"
+    ) is None
     assert parse_fallback_text(
         "Budni Monster Energy 0,5 l 0,99 € gültig bis 02.01.2027",
         store_hint="Budni",
         url="https://www.aktionspreis.de/angebote/budni/monster-0-5l",
         today=today,
         monster_verified=True,
-    ) is not None, "Gültiges Angebot mit Datum muss durchgehen"
+    ) is not None
     assert STOP_HEADING_RE.search("ähnliche angebote") is not None
     assert STOP_HEADING_RE.search("weitere angebote diese woche") is not None
-    print("Alle Schein-Angebote-Filter OK!")
+
+    # Modell-Sperre erst nach 2 Fehlern prüfen
+    assert not all_models_unavailable("gemini-helium", set(), {"gemini-helium": 1, "gemini-3.8-flash": 1, "gemini-4-hydrogen": 1})
+    assert all_models_unavailable("gemini-helium", {"gemini-4-hydrogen"}, {"gemini-helium": 2, "gemini-3.8-flash": 2})
+    print("Alle Filter- & Ausfall-Tests OK!")
 
 
 def fetch_deals():
