@@ -2294,8 +2294,6 @@
           badges.push(`<span class="badge badge-app">NUR ${escapeHtml(d.app_name || 'APP')}</span>`);
         } else if (d.app_price !== null && d.price_no_app !== null && d.app_price < d.price_no_app) {
           badges.push(`<span class="badge badge-app-opt">${escapeHtml(d.app_name || 'APP')}-VORTEIL</span>`);
-        } else if (d.best_price_is_from && d.image_url) {
-          badges.push('<span class="badge badge-img">PROSPEKT-BILD</span>');
         }
         if (radiusActive && typeof osmDistances[d.store] === 'number') {
           badges.push(`<span class="badge badge-dist">~${escapeHtml(fmtDist(osmDistances[d.store]))}</span>`);
