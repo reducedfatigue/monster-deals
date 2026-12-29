@@ -378,7 +378,7 @@
 
   <script>
     const LOC_STORAGE_KEY = 'monster_deals_location_v1';
-    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v3';
+    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v4';
     const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const VALID_RADII = [15, 25, 50, 100];
     const GPS_TARGET_ACCURACY_M = 250;
@@ -393,6 +393,7 @@
     const STORE_RULES = {
       'netto marken-discount': {
         overpass: 'netto',
+        nominatim: ['Netto Marken-Discount', 'Netto'],
         match: tags => {
           const bn = `${tags.brand || ''} ${tags.name || ''}`;
           const all = `${bn} ${tags.operator || ''}`;
@@ -402,14 +403,17 @@
       },
       'netto': {
         overpass: 'netto',
+        nominatim: ['Netto'],
         match: tags => /(^|[^a-zäöüß])netto($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'penny': {
         overpass: 'penny',
+        nominatim: ['PENNY', 'Penny'],
         match: tags => /(^|[^a-zäöüß])penny($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'v-markt': {
         overpass: 'v[ -]?markt',
+        nominatim: ['V-Markt'],
         match: tags => {
           const bn = `${tags.brand || ''} ${tags.name || ''}`;
           return /(^|[^a-zäöüß])v[ -]?markt($|[^a-zäöüß])/i.test(bn) && !/baumarkt/i.test(bn);
@@ -417,18 +421,22 @@
       },
       'rewe': {
         overpass: 'rewe',
+        nominatim: ['REWE'],
         match: tags => /(^|[^a-zäöüß])rewe($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'edeka': {
         overpass: 'edeka',
+        nominatim: ['EDEKA'],
         match: tags => /(^|[^a-zäöüß])edeka($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'lidl': {
         overpass: 'lidl',
+        nominatim: ['Lidl'],
         match: tags => /(^|[^a-zäöüß])lidl($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'aldi nord': {
         overpass: 'aldi',
+        nominatim: ['ALDI Nord', 'ALDI'],
         match: tags => {
           const bn = `${tags.brand || ''} ${tags.name || ''}`;
           return /aldi/i.test(bn) && /nord/i.test(bn);
@@ -436,6 +444,7 @@
       },
       'aldi süd': {
         overpass: 'aldi',
+        nominatim: ['ALDI SÜD', 'ALDI'],
         match: tags => {
           const bn = `${tags.brand || ''} ${tags.name || ''}`;
           return /aldi/i.test(bn) && /s[üu]d/i.test(bn);
@@ -443,14 +452,17 @@
       },
       'aldi': {
         overpass: 'aldi',
+        nominatim: ['ALDI'],
         match: tags => /(^|[^a-zäöüß])aldi($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'kaufland': {
         overpass: 'kaufland',
+        nominatim: ['Kaufland'],
         match: tags => /kaufland/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'globus': {
         overpass: 'globus',
+        nominatim: ['Globus'],
         match: tags => {
           const bn = `${tags.brand || ''} ${tags.name || ''}`;
           return /(^|[^a-zäöüß])globus($|[^a-zäöüß])/i.test(bn) && !/baumarkt/i.test(bn);
@@ -458,34 +470,42 @@
       },
       'norma': {
         overpass: 'norma',
+        nominatim: ['NORMA'],
         match: tags => /(^|[^a-zäöüß])norma($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'tegut': {
         overpass: 'tegut',
+        nominatim: ['tegut'],
         match: tags => /tegut/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'hit': {
         overpass: '^hit([^a-z]|$)',
+        nominatim: ['HIT'],
         match: tags => /(^|[^a-zäöüß])hit($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'marktkauf': {
         overpass: 'marktkauf',
+        nominatim: ['Marktkauf'],
         match: tags => /marktkauf/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'combi': {
         overpass: 'combi',
+        nominatim: ['Combi'],
         match: tags => /(^|[^a-zäöüß])combi($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'famila': {
         overpass: 'famila',
+        nominatim: ['famila'],
         match: tags => /famila/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'rossmann': {
         overpass: 'rossmann',
+        nominatim: ['Rossmann'],
         match: tags => /rossmann/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'müller': {
         overpass: 'm[üu]ller',
+        nominatim: ['Müller'],
         match: tags => {
           const bn = `${tags.brand || ''} ${tags.name || ''}`;
           return /(^|[^a-zäöüß])m[üu]ller($|[^a-zäöüß])/i.test(bn) && !/bäckerei|backhaus|fleischerei|metzgerei/i.test(bn);
@@ -493,32 +513,39 @@
       },
       'trinkgut': {
         overpass: 'trinkgut',
+        nominatim: ['trinkgut'],
         match: tags => /trinkgut/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'getränke hoffmann': {
         overpass: 'hoffmann',
+        nominatim: ['Getränke Hoffmann'],
         match: tags => /getr[äa]nke\s*hoffmann/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'nahkauf': {
         overpass: 'nahkauf',
+        nominatim: ['nahkauf'],
         match: tags => /nahkauf/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'wasgau': {
         overpass: 'wasgau',
+        nominatim: ['WASGAU'],
         match: tags => /wasgau/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'k+k': {
         overpass: 'k[+]k|klaas',
+        nominatim: ['K+K'],
         match: tags => /(k\+k|klaas\s*(&|und)\s*kock)/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
     };
 
     let allDeals = [];
     let filialenStores = {};
+    let filialenLoaded = false;
     let activeFilter = 'all';
     let locationState = null;
     let osmStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'partial' | 'error'
     let osmDistances = {};
+    let distanceSourceLabel = '';
     let uncheckedStores = [];
     let osmErrorMsg = '';
     let locMessage = '';
@@ -643,6 +670,7 @@
       const re = new RegExp(safeToken, 'i');
       return {
         overpass: overpassToken || escapeOverpassFallback(key),
+        nominatim: [String(storeName || '').trim()],
         match: tags => re.test(`${tags.brand || ''} ${tags.name || ''}`),
       };
     }
@@ -691,19 +719,38 @@
     async function loadFilialen() {
       try {
         const res = await fetch('filialen.json?t=' + Date.now());
-        if (!res.ok) return;
+        if (!res.ok) {
+          filialenLoaded = false;
+          return;
+        }
         const data = await res.json();
         if (data && data.stores && typeof data.stores === 'object') {
           filialenStores = data.stores;
+          filialenLoaded = Object.keys(data.stores).length > 0;
         }
-      } catch (e) {}
+      } catch (e) {
+        filialenLoaded = false;
+      }
+    }
+
+    function findFilialEntry(storeName) {
+      if (Object.prototype.hasOwnProperty.call(filialenStores, storeName)) {
+        return filialenStores[storeName];
+      }
+      const target = String(storeName || '').trim().toLowerCase();
+      for (const key of Object.keys(filialenStores)) {
+        if (key.trim().toLowerCase() === target) {
+          return filialenStores[key];
+        }
+      }
+      return null;
     }
 
     function computeLocalDistances(lat, lon, uniqueStores) {
       const localFound = {};
       const missing = [];
       for (const store of uniqueStores) {
-        const entry = filialenStores[store];
+        const entry = findFilialEntry(store);
         const coords = entry && Array.isArray(entry.coords) ? entry.coords : null;
         if (!coords || !coords.length) {
           missing.push(store);
@@ -874,34 +921,46 @@
       const dLon = radiusKm / (111.32 * Math.max(Math.cos(lat * Math.PI / 180), 0.2));
       const viewbox = `${(lon - dLon).toFixed(4)},${(lat + dLat).toFixed(4)},${(lon + dLon).toFixed(4)},${(lat - dLat).toFixed(4)}`;
       const found = {};
+      let reqCount = 0;
 
       for (let i = 0; i < rules.length; i++) {
         const { store, rule } = rules[i];
-        if (i > 0) await new Promise(r => setTimeout(r, 1100));
-        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(store)}&countrycodes=de&format=jsonv2&bounded=1&viewbox=${viewbox}&limit=10&extratags=1`;
-        const res = await fetchWithTimeout(url, {}, 12000);
-        if (!res.ok) {
-          const detail = extractHttpErrorDetail(await res.text().catch(() => ''));
-          throw new Error(`Nominatim HTTP ${res.status}${detail ? ': ' + detail : ''}`);
-        }
-        const items = await res.json();
-        if (!Array.isArray(items)) continue;
-        for (const item of items) {
-          if (item.class !== 'shop') continue;
-          const elLat = Number(item.lat);
-          const elLon = Number(item.lon);
-          if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
-          const dist = haversineKm(lat, lon, elLat, elLon);
-          if (dist > radiusKm) continue;
-          const tags = {
-            ...(item.extratags || {}),
-            name: item.name || String(item.display_name || '').split(',')[0].trim(),
-          };
-          if (rule.match(tags)) {
-            if (found[store] === undefined || dist < found[store]) {
-              found[store] = Number(dist.toFixed(2));
+        const queries = Array.isArray(rule.nominatim) && rule.nominatim.length ? rule.nominatim : [store];
+
+        for (const qText of queries) {
+          if (reqCount > 0) await new Promise(r => setTimeout(r, 1100));
+          reqCount++;
+
+          const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(qText)}&countrycodes=de&format=jsonv2&bounded=1&viewbox=${viewbox}&limit=15&extratags=1`;
+          const res = await fetchWithTimeout(url, {}, 12000);
+          if (!res.ok) {
+            const detail = extractHttpErrorDetail(await res.text().catch(() => ''));
+            throw new Error(`Nominatim HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+          }
+          const items = await res.json();
+          if (!Array.isArray(items)) continue;
+
+          for (const item of items) {
+            // jsonv2 nutzt "category" statt "class"
+            const cat = item.category || item.class;
+            if (cat !== 'shop') continue;
+            const elLat = Number(item.lat);
+            const elLon = Number(item.lon);
+            if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
+            const dist = haversineKm(lat, lon, elLat, elLon);
+            if (dist > radiusKm) continue;
+            const tags = {
+              ...(item.extratags || {}),
+              name: item.name || String(item.display_name || '').split(',')[0].trim(),
+            };
+            if (rule.match(tags)) {
+              if (found[store] === undefined || dist < found[store]) {
+                found[store] = Number(dist.toFixed(2));
+              }
             }
           }
+
+          if (typeof found[store] === 'number') break;
         }
       }
       return found;
@@ -909,59 +968,75 @@
 
     async function fetchLiveStoreDistances(lat, lon, targetRadiusKm, stores) {
       const distances = {};
-      stores.forEach(s => { distances[s] = null; });
-      if (!stores.length) return distances;
+      if (!stores.length) {
+        return { distances, completeForCache: false, failedStores: [] };
+      }
 
       const allRules = stores.map(store => ({ store, rule: getStoreRule(store) }));
       const steps = targetRadiusKm > 5 ? [5, targetRadiusKm] : [targetRadiusKm];
 
       let remaining = allRules.slice();
       let lastErr = null;
-      let overpassWorked = false;
+      let overpassCompletedFull = false;
+      let overpassWorkedAtAll = false;
 
       for (const stepKm of steps) {
         if (!remaining.length) break;
         try {
           const found = await runOverpassStep(lat, lon, stepKm, remaining);
-          overpassWorked = true;
+          overpassWorkedAtAll = true;
           for (const { store } of remaining) {
             if (typeof found[store] === 'number') {
               distances[store] = found[store];
             }
           }
-          remaining = remaining.filter(r => distances[r.store] === null);
+          remaining = remaining.filter(r => typeof distances[r.store] !== 'number');
+          if (stepKm === targetRadiusKm) {
+            overpassCompletedFull = true;
+          }
         } catch (err) {
           lastErr = err;
           break;
         }
       }
 
+      // Nur wenn Overpass den kompletten Zielradius sauber geprüft hat, darf null (= sicher nicht im Umkreis) gesetzt werden.
+      if (overpassCompletedFull) {
+        for (const { store } of remaining) {
+          distances[store] = null;
+        }
+        remaining = [];
+      }
+
+      const failedStores = [];
       if (remaining.length && lastErr) {
         try {
           const fbFound = await fetchNominatimFallback(lat, lon, targetRadiusKm, remaining);
           for (const { store } of remaining) {
             if (typeof fbFound[store] === 'number') {
               distances[store] = fbFound[store];
+            } else {
+              // Nominatim liefert nur Best-Matches; fehlender Treffer blendet den Markt nicht blind aus.
+              failedStores.push(store);
             }
           }
-          lastErr = null;
         } catch (fbErr) {
           console.warn('Nominatim-Fallback fehlgeschlagen:', fbErr);
-          if (!overpassWorked) {
+          if (!overpassWorkedAtAll && Object.keys(distances).length === 0) {
             const fbMsg = fbErr && fbErr.message ? fbErr.message : String(fbErr);
             throw new Error(`${lastErr.message} | Fallback: ${fbMsg}`);
+          }
+          for (const { store } of remaining) {
+            failedStores.push(store);
           }
         }
       }
 
-      if (remaining.length && lastErr) {
-        throw lastErr;
-      }
-
-      return distances;
+      const completeForCache = overpassCompletedFull && failedStores.length === 0;
+      return { distances, completeForCache, failedStores };
     }
 
-    async function runRadiusCheck() {
+    async function runRadiusCheck(forceRefresh = false) {
       const reqId = ++locationReqId;
       locMessage = '';
       locMessageIsError = false;
@@ -970,6 +1045,7 @@
       if (!locationState) {
         osmStatus = 'idle';
         osmDistances = {};
+        distanceSourceLabel = '';
         render();
         return;
       }
@@ -978,51 +1054,68 @@
       if (!uniqueStores.length) {
         osmStatus = 'ready';
         osmDistances = {};
+        distanceSourceLabel = '';
         render();
         return;
       }
 
-      // 1. Zuerst blitzschnell lokal aus filialen.json berechnen (keine API-Anfrage nötig)
+      // 1. Zuerst lokal aus filialen.json berechnen (schnell, keine API-Limits)
       const { localFound, missing } = computeLocalDistances(locationState.lat, locationState.lon, uniqueStores);
+      const hasLocal = Object.keys(localFound).length > 0;
       if (!missing.length) {
         osmDistances = localFound;
         osmStatus = 'ready';
         osmErrorMsg = '';
+        distanceSourceLabel = 'Filial-Cache';
         setLocButtonsBusy(false);
         render();
         return;
       }
 
-      // 2. Nur für Märkte, die noch nicht in filialen.json stehen, Cache bzw. Live-API fragen
-      const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, missing);
-      if (cached) {
-        osmDistances = { ...localFound, ...cached };
-        osmStatus = 'ready';
-        osmErrorMsg = '';
-        setLocButtonsBusy(false);
-        render();
-        return;
+      // 2. Für Märkte, die noch nicht in filialen.json stehen, Cache bzw. Live-API fragen
+      if (!forceRefresh) {
+        const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, missing);
+        if (cached) {
+          osmDistances = { ...localFound, ...cached };
+          osmStatus = 'ready';
+          osmErrorMsg = '';
+          distanceSourceLabel = hasLocal ? 'Filial-Cache + Live-Cache' : 'Live-Cache';
+          setLocButtonsBusy(false);
+          render();
+          return;
+        }
       }
 
       osmDistances = { ...localFound };
       osmStatus = 'loading';
       osmErrorMsg = '';
+      distanceSourceLabel = hasLocal ? 'Filial-Cache + Live' : 'Live-Abfrage';
       setLocButtonsBusy(true);
       render();
 
       try {
-        const liveDistances = await fetchLiveStoreDistances(locationState.lat, locationState.lon, locationState.radiusKm, missing);
+        const result = await fetchLiveStoreDistances(locationState.lat, locationState.lon, locationState.radiusKm, missing);
         if (reqId !== locationReqId) return;
-        osmDistances = { ...localFound, ...liveDistances };
-        osmStatus = 'ready';
-        writeOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, liveDistances);
+        osmDistances = { ...localFound, ...result.distances };
+        uncheckedStores = result.failedStores;
+        if (result.completeForCache) {
+          writeOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, result.distances);
+        }
+        if (uncheckedStores.length) {
+          osmStatus = 'partial';
+          const cacheHint = !filialenLoaded ? ' (filialen.json noch nicht vorhanden)' : '';
+          osmErrorMsg = `Nicht sicher prüfbar: ${uncheckedStores.join(', ')}${cacheHint} – bleiben vorerst sichtbar.`;
+        } else {
+          osmStatus = 'ready';
+          osmErrorMsg = '';
+        }
       } catch (e) {
         if (reqId !== locationReqId) return;
         const reason = e && e.message ? ` (${e.message})` : '';
         uncheckedStores = missing.slice();
-        if (Object.keys(localFound).length > 0) {
+        if (hasLocal) {
           osmStatus = 'partial';
-          osmErrorMsg = `Live-Prüfung fehlgeschlagen für ${missing.join(', ')}${reason} – diese Märkte bleiben vorerst sichtbar.`;
+          osmErrorMsg = `Live-Prüfung fehlgeschlagen für ${missing.join(', ')}${reason} – bleiben vorerst sichtbar.`;
         } else {
           osmStatus = 'error';
           osmDistances = {};
@@ -1099,6 +1192,7 @@
         const accStr = locationState.mode === 'gps' && locationState.accuracyM
           ? ` (${escapeHtml(fmtAccuracy(locationState.accuracyM))})`
           : '';
+        const srcStr = distanceSourceLabel ? ` · ${escapeHtml(distanceSourceLabel)}` : '';
         const coordTitle = `${locationState.lat.toFixed(4)}, ${locationState.lon.toFixed(4)}`;
         const hiddenLine = hiddenEntries.length
           ? `<div class="loc-hidden-note">Ausgeblendet (&gt; ${locationState.radiusKm} km): ${escapeHtml(hiddenEntries.join(', '))}</div>`
@@ -1125,7 +1219,7 @@
         }
         box.innerHTML = `
           <div class="loc-status-main">
-            <span title="${escapeHtml(coordTitle)}"><span class="loc-dot">●</span> <strong>${locationState.radiusKm} km</strong> Luftlinie um ${escapeHtml(locationState.label)}${accStr} · ${visibleCount} von ${totalCount} Märkten</span>
+            <span title="${escapeHtml(coordTitle)}"><span class="loc-dot">●</span> <strong>${locationState.radiusKm} km</strong> Luftlinie um ${escapeHtml(locationState.label)}${accStr} · ${visibleCount} von ${totalCount} Märkten${srcStr}</span>
             <span class="loc-actions">
               <button type="button" class="loc-link-btn" id="loc-toggle-btn">Alle zeigen</button>
               ${cancelBtn}
@@ -1159,6 +1253,7 @@
           locationState = null;
           osmStatus = 'idle';
           osmDistances = {};
+          distanceSourceLabel = '';
           uncheckedStores = [];
           locMessage = '';
           locMessageIsError = false;
@@ -1171,7 +1266,7 @@
 
       const retryBtn = document.getElementById('loc-retry-btn');
       if (retryBtn) {
-        retryBtn.addEventListener('click', () => runRadiusCheck());
+        retryBtn.addEventListener('click', () => runRadiusCheck(true));
       }
 
       const focusPlzBtn = document.getElementById('loc-focus-plz-btn');
