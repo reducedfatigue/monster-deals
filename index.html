@@ -103,6 +103,21 @@
     }
     .loc-link-btn:hover { background: rgba(255, 255, 255, 0.08); }
     .loc-hidden-note { margin-top: 4px; font-size: 0.74rem; color: var(--muted); }
+    .loc-warn-note {
+      margin-top: 6px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: rgba(255, 159, 28, 0.1);
+      border: 1px solid rgba(255, 159, 28, 0.35);
+      color: var(--warn);
+      font-size: 0.74rem;
+      line-height: 1.35;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
 
     @media (max-width: 480px) {
       .loc-row input[type="text"] { flex: 1 1 55%; }
@@ -335,7 +350,7 @@
         <option value="100">100 km</option>
       </select>
       <button type="submit" class="loc-btn loc-btn-primary" id="plz-btn">Prüfen</button>
-      <button type="button" class="loc-btn" id="gps-btn" title="Aktuellen Standort ermitteln">Standort</button>
+      <button type="button" class="loc-btn" id="gps-btn" title="Aktuellen Standort genau ermitteln">Standort</button>
     </form>
     <div class="loc-status" id="loc-status" hidden></div>
   </section>
@@ -366,6 +381,10 @@
     const OSM_CACHE_KEY = 'monster_deals_osm_cache_v1';
     const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const VALID_RADII = [15, 25, 50, 100];
+    const GPS_TARGET_ACCURACY_M = 250;
+    const GPS_MAX_WAIT_MS = 10000;
+    const GPS_COARSE_WARN_M = 5000;
+    const GPS_VERY_COARSE_M = 20000;
     const OVERPASS_ENDPOINTS = [
       'https://overpass-api.de/api/interpreter',
       'https://overpass.kumi.systems/api/interpreter',
@@ -503,7 +522,10 @@
     let osmErrorMsg = '';
     let locMessage = '';
     let locMessageIsError = false;
+    let isLocating = false;
     let locationReqId = 0;
+    let activeWatchId = null;
+    let activeWatchTimer = null;
 
     function escapeHtml(value) {
       return String(value ?? '')
@@ -520,6 +542,24 @@
 
     function fmtDist(km) {
       return km < 10 ? km.toFixed(1).replace('.', ',') + ' km' : Math.round(km) + ' km';
+    }
+
+    function fmtAccuracy(meters) {
+      if (!Number.isFinite(meters) || meters <= 0) return '';
+      return meters < 1000
+        ? `±${Math.round(meters)} m`
+        : `±${fmtDist(meters / 1000)}`;
+    }
+
+    function stopGpsWatch() {
+      if (activeWatchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(activeWatchId);
+        activeWatchId = null;
+      }
+      if (activeWatchTimer !== null) {
+        clearTimeout(activeWatchTimer);
+        activeWatchTimer = null;
+      }
     }
 
     function storageGet(key) {
@@ -541,12 +581,19 @@
         const obj = JSON.parse(raw);
         if (!Number.isFinite(obj.lat) || !Number.isFinite(obj.lon)) return null;
         const radiusKm = VALID_RADII.includes(Number(obj.radiusKm)) ? Number(obj.radiusKm) : 50;
+        const accuracyM = (
+          obj.accuracyM !== null &&
+          obj.accuracyM !== undefined &&
+          Number.isFinite(Number(obj.accuracyM)) &&
+          Number(obj.accuracyM) > 0
+        ) ? Number(obj.accuracyM) : null;
         return {
           mode: obj.mode === 'gps' ? 'gps' : 'plz',
           plz: typeof obj.plz === 'string' ? obj.plz : '',
           label: typeof obj.label === 'string' && obj.label ? obj.label : 'Ausgewählter Standort',
           lat: Number(obj.lat),
           lon: Number(obj.lon),
+          accuracyM,
           radiusKm,
           enabled: obj.enabled !== false,
         };
@@ -618,7 +665,7 @@
         }
       } catch (e) {}
 
-      const nomUrl = `https://nominatim.openstreetmap.org/search?postalcode=${encodeURIComponent(plz)}&countrycodes=de&format=jsonv2&limit=1`;
+      const nomUrl = `https://nominatim.openstreetmap.org/search?postalcode=${encodeURIComponent(plz)}&countrycodes=de&format=jsonv2&limit=1&accept-language=de`;
       const res2 = await fetchWithTimeout(nomUrl, {}, 10000);
       if (!res2.ok) throw new Error('PLZ-Dienst derzeit nicht erreichbar.');
       const arr = await res2.json();
@@ -636,12 +683,12 @@
 
     async function reverseGeocode(lat, lon) {
       try {
-        const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=jsonv2&zoom=12`;
+        const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=jsonv2&zoom=14&accept-language=de`;
         const res = await fetchWithTimeout(url, {}, 8000);
         if (!res.ok) return 'Aktueller Standort';
         const data = await res.json();
         const addr = data.address || {};
-        const city = addr.city || addr.town || addr.village || addr.municipality || addr.county || '';
+        const city = addr.city || addr.town || addr.village || addr.municipality || addr.suburb || addr.county || '';
         const plz = addr.postcode || '';
         const label = [plz, city].filter(Boolean).join(' ');
         return label || 'Aktueller Standort';
@@ -788,7 +835,7 @@
 
     function renderLocationStatus(visibleCount, totalCount, hiddenStores) {
       const box = document.getElementById('loc-status');
-      if (!locationState && !locMessage) {
+      if (!locationState && !locMessage && !isLocating) {
         box.hidden = true;
         box.innerHTML = '';
         return;
@@ -797,19 +844,23 @@
       box.hidden = false;
       box.className = 'loc-status';
 
-      if (locMessage && (!locationState || locMessageIsError)) {
+      const cancelBtn = (locationState || isLocating)
+        ? '<button type="button" class="loc-link-btn" id="loc-clear-btn" title="Standort abbrechen / löschen">✕</button>'
+        : '';
+
+      if (isLocating || (locMessage && (!locationState || locMessageIsError))) {
         box.classList.add(locMessageIsError ? 'error' : 'loading');
         box.innerHTML = `
           <div class="loc-status-main">
             <span>${escapeHtml(locMessage)}</span>
-            ${locationState ? '<button type="button" class="loc-link-btn" id="loc-clear-btn">✕</button>' : ''}
+            ${cancelBtn}
           </div>
         `;
       } else if (osmStatus === 'loading') {
         box.innerHTML = `
           <div class="loc-status-main">
             <span>Prüfe Filialen im ${locationState.radiusKm}-km-Umkreis um <strong>${escapeHtml(locationState.label)}</strong> …</span>
-            <button type="button" class="loc-link-btn" id="loc-clear-btn" title="Standort löschen">✕</button>
+            ${cancelBtn}
           </div>
         `;
       } else if (osmStatus === 'error') {
@@ -819,7 +870,7 @@
             <span>${escapeHtml(osmErrorMsg)}</span>
             <span class="loc-actions">
               <button type="button" class="loc-link-btn" id="loc-retry-btn">Nochmal</button>
-              <button type="button" class="loc-link-btn" id="loc-clear-btn" title="Standort löschen">✕</button>
+              ${cancelBtn}
             </span>
           </div>
         `;
@@ -829,23 +880,40 @@
             <span>Filter pausiert (${escapeHtml(locationState.label)}) – alle Angebote sichtbar.</span>
             <span class="loc-actions">
               <button type="button" class="loc-link-btn" id="loc-toggle-btn">${locationState.radiusKm} km aktivieren</button>
-              <button type="button" class="loc-link-btn" id="loc-clear-btn" title="Standort löschen">✕</button>
+              ${cancelBtn}
             </span>
           </div>
         `;
       } else if (locationState && osmStatus === 'ready') {
         box.classList.add('ready');
+        const accStr = locationState.mode === 'gps' && locationState.accuracyM
+          ? ` (${escapeHtml(fmtAccuracy(locationState.accuracyM))})`
+          : '';
+        const coordTitle = `${locationState.lat.toFixed(4)}, ${locationState.lon.toFixed(4)}`;
         const hiddenLine = hiddenStores.length
           ? `<div class="loc-hidden-note">Ausgeblendet (&gt; ${locationState.radiusKm} km): ${escapeHtml(hiddenStores.join(', '))}</div>`
           : '';
+        let warnLine = '';
+        if (locationState.mode === 'gps' && locationState.accuracyM && locationState.accuracyM > GPS_COARSE_WARN_M) {
+          const warnText = locationState.accuracyM > GPS_VERY_COARSE_M
+            ? `Sehr ungenaue Ortung (${fmtAccuracy(locationState.accuracyM)}) – wahrscheinlich IP-/Netzwerk-Standort statt GPS. Für exakte Ergebnisse besser die PLZ eingeben.`
+            : `Grobe Ortung (${fmtAccuracy(locationState.accuracyM)}) – z. B. wegen fehlendem GPS oder deaktivierter genauer Standortfreigabe.`;
+          warnLine = `
+            <div class="loc-warn-note">
+              <span>${escapeHtml(warnText)}</span>
+              <button type="button" class="loc-link-btn" id="loc-focus-plz-btn">PLZ eingeben</button>
+            </div>
+          `;
+        }
         box.innerHTML = `
           <div class="loc-status-main">
-            <span><span class="loc-dot">●</span> <strong>${locationState.radiusKm} km</strong> Luftlinie um ${escapeHtml(locationState.label)} · ${visibleCount} von ${totalCount} Märkten</span>
+            <span title="${escapeHtml(coordTitle)}"><span class="loc-dot">●</span> <strong>${locationState.radiusKm} km</strong> Luftlinie um ${escapeHtml(locationState.label)}${accStr} · ${visibleCount} von ${totalCount} Märkten</span>
             <span class="loc-actions">
               <button type="button" class="loc-link-btn" id="loc-toggle-btn">Alle zeigen</button>
-              <button type="button" class="loc-link-btn" id="loc-clear-btn" title="Standort löschen">✕</button>
+              ${cancelBtn}
             </span>
           </div>
+          ${warnLine}
           ${hiddenLine}
         `;
       }
@@ -867,6 +935,8 @@
       const clearBtn = document.getElementById('loc-clear-btn');
       if (clearBtn) {
         clearBtn.addEventListener('click', () => {
+          stopGpsWatch();
+          isLocating = false;
           locationReqId++;
           locationState = null;
           osmStatus = 'idle';
@@ -883,6 +953,15 @@
       const retryBtn = document.getElementById('loc-retry-btn');
       if (retryBtn) {
         retryBtn.addEventListener('click', () => runRadiusCheck());
+      }
+
+      const focusPlzBtn = document.getElementById('loc-focus-plz-btn');
+      if (focusPlzBtn) {
+        focusPlzBtn.addEventListener('click', () => {
+          const inp = document.getElementById('plz-input');
+          inp.focus();
+          inp.select();
+        });
       }
     }
 
@@ -1153,10 +1232,13 @@
 
     document.getElementById('plz-form').addEventListener('submit', async e => {
       e.preventDefault();
+      stopGpsWatch();
       const plz = document.getElementById('plz-input').value.trim();
       const radiusKm = Number(document.getElementById('radius-select').value) || 50;
 
       if (!/^\d{5}$/.test(plz)) {
+        isLocating = false;
+        setLocButtonsBusy(false);
         locMessage = 'Bitte eine gültige 5-stellige deutsche PLZ eingeben.';
         locMessageIsError = true;
         renderLocationStatus(0, allDeals.length, []);
@@ -1164,6 +1246,7 @@
       }
 
       const reqId = ++locationReqId;
+      isLocating = true;
       locMessage = `Suche PLZ ${plz} …`;
       locMessageIsError = false;
       setLocButtonsBusy(true);
@@ -1178,13 +1261,16 @@
           label: geo.label,
           lat: geo.lat,
           lon: geo.lon,
+          accuracyM: null,
           radiusKm,
           enabled: true,
         };
+        isLocating = false;
         saveLocation();
         await runRadiusCheck();
       } catch (err) {
         if (reqId !== locationReqId) return;
+        isLocating = false;
         locMessage = err.message || `PLZ ${plz} konnte nicht aufgelöst werden.`;
         locMessageIsError = true;
         setLocButtonsBusy(false);
@@ -1200,51 +1286,120 @@
         return;
       }
 
+      stopGpsWatch();
       const radiusKm = Number(document.getElementById('radius-select').value) || 50;
       const reqId = ++locationReqId;
-      locMessage = 'Ermittle aktuellen Standort …';
+      let bestPos = null;
+      let finished = false;
+
+      isLocating = true;
+      locMessage = 'Ermittle genauen Standort …';
       locMessageIsError = false;
       setLocButtonsBusy(true);
       renderLocationStatus(0, allDeals.length, []);
 
-      navigator.geolocation.getCurrentPosition(
-        async pos => {
-          if (reqId !== locationReqId) return;
-          const lat = pos.coords.latitude;
-          const lon = pos.coords.longitude;
-          const label = await reverseGeocode(lat, lon);
-          if (reqId !== locationReqId) return;
+      async function finalizePosition(pos) {
+        if (finished || reqId !== locationReqId) return;
+        finished = true;
+        stopGpsWatch();
 
-          const plzMatch = label.match(/\b(\d{5})\b/);
-          document.getElementById('plz-input').value = plzMatch ? plzMatch[1] : '';
-          locationState = {
-            mode: 'gps',
-            plz: plzMatch ? plzMatch[1] : '',
-            label,
-            lat,
-            lon,
-            radiusKm,
-            enabled: true,
-          };
-          saveLocation();
-          await runRadiusCheck();
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const accuracyM = Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy > 0
+          ? pos.coords.accuracy
+          : null;
+
+        locMessage = accuracyM
+          ? `Standort gefunden (${fmtAccuracy(accuracyM)}) – bestimme Ort …`
+          : 'Standort gefunden – bestimme Ort …';
+        renderLocationStatus(0, allDeals.length, []);
+
+        const label = await reverseGeocode(lat, lon);
+        if (reqId !== locationReqId) return;
+
+        const isVeryCoarse = accuracyM !== null && accuracyM > GPS_VERY_COARSE_M;
+        const plzMatch = label.match(/\b(\d{5})\b/);
+        const plz = !isVeryCoarse && plzMatch ? plzMatch[1] : '';
+        document.getElementById('plz-input').value = plz;
+        locationState = {
+          mode: 'gps',
+          plz,
+          label,
+          lat,
+          lon,
+          accuracyM,
+          radiusKm,
+          enabled: true,
+        };
+        isLocating = false;
+        saveLocation();
+        await runRadiusCheck();
+      }
+
+      function failLocation(msg) {
+        if (finished || reqId !== locationReqId) return;
+        finished = true;
+        stopGpsWatch();
+        isLocating = false;
+        setLocButtonsBusy(false);
+        locMessage = msg;
+        locMessageIsError = true;
+        renderLocationStatus(0, allDeals.length, []);
+      }
+
+      activeWatchTimer = setTimeout(() => {
+        if (bestPos) {
+          finalizePosition(bestPos);
+        } else {
+          failLocation('Kein genauer Standort innerhalb der Wartezeit erhalten – bitte PLZ eingeben.');
+        }
+      }, GPS_MAX_WAIT_MS);
+
+      activeWatchId = navigator.geolocation.watchPosition(
+        pos => {
+          if (finished || reqId !== locationReqId) return;
+          const acc = Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy > 0
+            ? pos.coords.accuracy
+            : Infinity;
+          const prevBestAcc = bestPos && Number.isFinite(bestPos.coords.accuracy) && bestPos.coords.accuracy > 0
+            ? bestPos.coords.accuracy
+            : Infinity;
+          if (!bestPos || acc < prevBestAcc) {
+            bestPos = pos;
+          }
+          if (acc <= GPS_TARGET_ACCURACY_M) {
+            finalizePosition(bestPos);
+          } else {
+            const bestAcc = bestPos.coords.accuracy;
+            locMessage = Number.isFinite(bestAcc) && bestAcc > 0
+              ? `Verfeinere Standort … aktuell ${fmtAccuracy(bestAcc)}`
+              : 'Verfeinere Standort …';
+            renderLocationStatus(0, allDeals.length, []);
+          }
         },
         err => {
-          if (reqId !== locationReqId) return;
-          setLocButtonsBusy(false);
+          if (finished || reqId !== locationReqId) return;
           if (err.code === 1) {
-            locMessage = 'Standortzugriff abgelehnt – bitte PLZ eingeben.';
-          } else {
-            locMessage = 'Standort konnte nicht ermittelt werden – bitte PLZ eingeben.';
+            failLocation('Standortzugriff abgelehnt – bitte PLZ eingeben.');
+            return;
           }
-          locMessageIsError = true;
-          renderLocationStatus(0, allDeals.length, []);
+          if (bestPos) {
+            finalizePosition(bestPos);
+            return;
+          }
+          if (err.code === 2) {
+            failLocation('Standort derzeit nicht verfügbar – bitte PLZ eingeben oder genaue Ortung aktivieren.');
+          } else {
+            failLocation('Standortabfrage abgelaufen – bitte PLZ eingeben.');
+          }
         },
-        { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 }
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
       );
     });
 
     document.getElementById('radius-select').addEventListener('change', () => {
+      stopGpsWatch();
+      isLocating = false;
       const radiusKm = Number(document.getElementById('radius-select').value) || 50;
       if (!locationState) return;
       locationState.radiusKm = radiusKm;
