@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '30 5 * * *'
   workflow_dispatch:
+  push:
+    paths:
+      - 'prospekte/**'
 
 permissions:
   contents: write
@@ -11,6 +14,9 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
     steps:
       - name: Repo auschecken
         uses: actions/checkout@v4
@@ -22,6 +28,9 @@ jobs:
 
       - name: Pakete installieren
         run: pip install requests beautifulsoup4
+
+      - name: Parser-Selbsttest
+        run: python scraper.py --test
 
       - name: Scraper ausführen
         run: python scraper.py
