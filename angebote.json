@@ -1,12 +1,12 @@
 {
-  "updated_at": "29.12.2026 07:09",
+  "updated_at": "29.12.2026 07:15",
   "deals": [
     {
       "store": "Penny",
       "product": "Monster Energy 0,5l",
       "price": 0.88,
       "app_only": true,
-      "regular_price": 1.76,
+      "regular_price": null,
       "info": "noch 4 Tage gültig, bis 02.01.26 0,88 € -45 % Tiefstpreis 1,76 â¬ je Liter | nur gültig mit Penny App 84 weitere Angebote >",
       "url": "https://www.aktionspreis.de/angebote/monster-energy-0-5l"
     }
