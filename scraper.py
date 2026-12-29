@@ -21,7 +21,6 @@ MEINPROSPEKT_URL = "https://www.meinprospekt.de/angebote/monster-energy"
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
-    "gemini-3.5-flash-lite",
 ]
 
 FALLBACK_URLS = [
@@ -44,7 +43,7 @@ HEADERS = {
 IMAGE_HEADERS = {
     "User-Agent": HEADERS["User-Agent"],
     "Referer": MEINPROSPEKT_URL,
-    "Accept": "image/jpeg,image/png,image/webp;q=0.9,*/*;q=0.1",
+    "Accept": "image/png,image/jpeg;q=0.9,*/*;q=0.5",
 }
 
 STORES = [
@@ -152,9 +151,9 @@ Nutze exakt dieses JSON-Format:
 Wichtige Regeln:
 - Hochgestellte Fußnotenziffern direkt am Preis weglassen (z.B. 0.77³ -> 0.77, 0.88² -> 0.88).
 - Lies auch kleinen Fließtext im Bild aufmerksam aus (z.B. Einzelpreis, Pfand, Grundpreis, "mit App", "ohne App", "Nur mit App", "ab 2/4/6 Dosen", Ersparnis-Kästchen wie "2.84 SPAREN" oder "4.92 SPAREN").
-- Gibt es einen App-Preis UND einen regulären Angebotspreis ohne App (z.B. "0.99" und "Nur mit App 0.88"), trage 0.88 in app_price, 0.99 in price_no_app und single_price sowie die jeweiligen Rabattprozente als positive ganze Zahlen ein; tiers bleibt [].
+- Achte besonders auf App-Badges/Buttons wie "Nur mit App", "PENNY App", "Lidl Plus", "Kaufland Card", "Netto App" oder "REWE Bonus": Ein Preis in einem solchen Badge gehört zwingend in app_price (NICHT in price_no_app)! Der separate Preis daneben (z.B. im gelben Kreis oder neben "ohne App") gehört in price_no_app und single_price; tiers bleibt [].
 - Gibt es eine Preisstaffelung (z.B. ab 2 / ab 4 / ab 6 Dosen), trage alle Staffeln in tiers ein und den Einzelpreis (falls sichtbar) in single_price und price_no_app; app_price und app_name bleiben null (außer eine Staffel gilt ausdrücklich nur mit App).
-- Gibt es nur einen einfachen Angebotspreis ohne App und ohne Staffel (z.B. "0.88"), trage diesen in price_no_app und single_price ein; app_price und tiers bleiben null/leer.
+- Gibt es nur einen einfachen Angebotspreis ohne App-Badge und ohne Staffel (z.B. "0.88"), trage diesen in price_no_app und single_price ein; app_price und tiers bleiben null/leer.
 - Nicht sichtbare oder wirklich unlesbare Felder zwingend auf null setzen, niemals erfinden. Zahlen immer als JSON-Zahl mit Punkt (z.B. 0.88) ausgeben."""
 
 
@@ -516,6 +515,7 @@ def finalize_deal(raw: dict) -> dict:
         "valid_from": clean_str(raw.get("valid_from")),
         "valid_until": clean_str(raw.get("valid_until")),
         "image_url": clean_str(raw.get("image_url")),
+        "vision_model": clean_str(raw.get("vision_model")),
         "source": clean_str(raw.get("source")) or "Web",
         "url": clean_str(raw.get("url")),
     }
@@ -760,10 +760,12 @@ def model_log_label(model_name: str, primary_model: str) -> str:
     return "GEMINI_MODEL (Secret)" if model_name == primary_model else model_name
 
 
-def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid_until, teaser_price=None):
+def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid_until, teaser_price=None, exhausted_models=None):
     api_key, primary_model = get_vision_config()
     if not api_key or not primary_model:
         return None
+    if exhausted_models is None:
+        exhausted_models = set()
 
     img_data = download_best_image(image_url)
     if img_data is None:
@@ -786,6 +788,10 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
     models_to_try = get_vision_models(primary_model)
     for idx, model in enumerate(models_to_try):
         label = model_log_label(model, primary_model)
+        if model in exhausted_models:
+            print(f"    Überspringe {label} (Kontingent in diesem Lauf bereits erschöpft).")
+            continue
+
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         max_attempts = 2 if idx == 0 else 1
 
@@ -796,15 +802,15 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
                     endpoint,
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                     json=payload,
-                    timeout=60,
+                    timeout=45,
                 )
             except requests.exceptions.Timeout:
-                print(f"    Timeout (60s) bei {label} -> wechsle auf nächstes Modell.")
+                print(f"    Timeout (45s) bei {label} -> wechsle auf nächstes Modell.")
                 break
             except requests.exceptions.RequestException as e:
                 print(f"    Verbindungsfehler bei {label}: {e}")
                 if attempt < max_attempts:
-                    time.sleep(15)
+                    time.sleep(5)
                     continue
                 break
 
@@ -835,6 +841,7 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
                 item["valid_from"] = valid_from
                 item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
                 item["image_url"] = chosen_url
+                item["vision_model"] = "primary" if model == primary_model else model
                 item["source"] = "MeinProspekt (Vision)"
                 print(
                     f"    Vision-Erfolg mit {label} ({item['store']}): "
@@ -844,16 +851,28 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
                 )
                 return item
 
-            err_preview = " ".join(resp.text.split())[:350]
-            print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
+            if resp.status_code == 429:
+                err_preview = " ".join(resp.text.split())[:800]
+                print(f"    API-Fehler 429 bei {label}: {err_preview}")
+                print(f"::warning::Kontingent erschöpft (HTTP 429) bei {label} -> wechsle auf nächstes Modell.")
+                exhausted_models.add(model)
+                break
 
             if resp.status_code in (401, 403):
+                err_preview = " ".join(resp.text.split())[:500]
+                print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
                 print(f"::warning::API-Key abgelehnt (HTTP {resp.status_code}) – bitte GEMINI_API_KEY prüfen.")
                 return None
-            if resp.status_code in (429, 500, 503, 504) and attempt < max_attempts:
-                print("    Überlastung – warte 15 Sekunden für zweiten Versuch...")
-                time.sleep(15)
+
+            if resp.status_code in (500, 503, 504) and attempt < max_attempts:
+                err_preview = " ".join(resp.text.split())[:350]
+                print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
+                print("    Überlastung – warte 10 Sekunden für zweiten Versuch...")
+                time.sleep(10)
                 continue
+
+            err_preview = " ".join(resp.text.split())[:500]
+            print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
             break
 
     print(f"::warning::Vision-Analyse für {store_hint} auf allen Modellen fehlgeschlagen.")
@@ -892,6 +911,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
         print(f"Gefundene MeinProspekt-Detailkarten: {len(cards)}")
 
         has_vision = bool(api_key and primary_model)
+        exhausted_models = set()
         results = []
         for idx, card in enumerate(cards):
             img_url = card.get("image_url")
@@ -918,6 +938,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
                     card.get("valid_from"),
                     card.get("valid_until"),
                     teaser_price=card.get("teaser_price"),
+                    exhausted_models=exhausted_models,
                 )
                 if vision_item:
                     vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
@@ -1079,8 +1100,9 @@ def load_active_cached(today: date):
             if not v_until or is_expired(v_until, today):
                 continue
             src = d.get("source") or ""
+            vm = (d.get("vision_model") or "").lower()
             has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
-            if src == "MeinProspekt (Vision)" and d.get("image_url") and has_rich_data:
+            if src == "MeinProspekt (Vision)" and "lite" not in vm and d.get("image_url") and has_rich_data:
                 vision_cache[strip_query(d["image_url"])] = d
             elif "Prospekt (Screenshot)" in src:
                 screenshot_cache[(d["store"], v_until)] = d
