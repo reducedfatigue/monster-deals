@@ -2,11 +2,8 @@ name: Monster Angebote aktualisieren
 
 on:
   schedule:
-    - cron: '30 5 * * *'
+    - cron: '30 5,8,11,16 * * *'
   workflow_dispatch:
-  push:
-    paths:
-      - 'prospekte/**'
 
 permissions:
   contents: write
