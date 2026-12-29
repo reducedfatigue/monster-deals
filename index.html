@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" id="theme-meta-color" content="#95d600">
   <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
   <title>Monster Deal Finder</title>
   <script>
     (function () {
@@ -269,7 +271,8 @@
       margin-bottom: 14px;
     }
     .header-title-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    h1 { margin: 0; font-size: 1.38rem; color: var(--accent); letter-spacing: 0.4px; line-height: 1.15; }
+    h1 { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-size: 1.38rem; color: var(--accent); letter-spacing: 0.4px; line-height: 1.15; }
+    .brand-logo { width: 22px; height: 26px; flex-shrink: 0; }
     .updated { font-size: 0.76rem; color: var(--muted); white-space: nowrap; }
 
     /* Custom Sorten-Design-Dropdown */
@@ -748,7 +751,14 @@
 <body>
   <header>
     <div class="header-title-group">
-      <h1>Monster Deals</h1>
+      <h1>
+        <svg class="brand-logo" width="22" height="26" viewBox="126 104 256 304" fill="currentColor" aria-hidden="true">
+          <path d="M138 164 L168 130 L204 148 L198 188 L191 210 L199 248 L188 298 L192 326 L176 378 L168 326 L160 288 L169 240 L160 198 L166 164 L152 156 Z"/>
+          <path d="M224 142 L254 112 L288 130 L282 176 L274 202 L283 244 L272 308 L276 340 L256 400 L247 340 L239 300 L249 240 L239 194 L246 152 L234 144 Z"/>
+          <path d="M306 160 L338 128 L370 148 L363 188 L356 212 L364 250 L353 300 L357 328 L338 378 L331 326 L323 288 L332 240 L323 198 L330 164 L317 156 Z"/>
+        </svg>
+        <span>Monster Deals</span>
+      </h1>
       <span class="updated" id="updated">Lade...</span>
     </div>
     <div class="theme-picker" id="theme-picker">
