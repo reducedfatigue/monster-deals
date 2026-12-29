@@ -55,16 +55,101 @@ BAD_IMAGE_WORDS = (
 
 BONIAL_FOLDER_RE = re.compile(r"content-media\.bonial\.biz/([0-9a-f\-]{16,})/", re.I)
 
-STORES = [
-    "Netto Marken-Discount", "Netto", "REWE", "EDEKA", "Lidl",
-    "Aldi Nord", "Aldi Süd", "Aldi", "Penny", "Kaufland",
-    "Globus", "Norma", "Tegut", "HIT", "Marktkauf", "Combi",
-    "Famila", "Rossmann", "Müller", "Trinkgut", "Getränke Hoffmann",
-    "Nahkauf", "V-Markt", "Wasgau", "K+K",
+# Spezifische Namen zuerst, mit Wortgrenzen gegen Teilwort-Treffer
+STORE_PATTERNS = [
+    (
+        "Netto mit dem Scottie",
+        re.compile(
+            r"(?i:(?<![a-zäöüß])(?:netto\s*(?:\(\s*)?(?:(?:mit\s+(?:dem\s+)?)?scottie|mit\s+dem\s+hund|hunde[-\s]*netto|schwarz|aps|salling|dansk)(?:\s*\))?|hunde[-\s]*netto|netto[-\s]*scottie|netto[-\s]*schwarz|scottie[-\s]*netto)(?![a-zäöüß]))"
+        ),
+    ),
+    (
+        "Netto Marken-Discount",
+        re.compile(
+            r"(?i:(?<![a-zäöüß])(?:netto[-\s]+marken[-\s]*discount|netto\s*\(\s*rot\s*\)|netto[-\s]+md)(?![a-zäöüß]))"
+        ),
+    ),
+    ("Aldi Nord", re.compile(r"(?i:(?<![a-zäöüß])aldi[-\s]+nord(?![a-zäöüß]))")),
+    ("Aldi Süd", re.compile(r"(?i:(?<![a-zäöüß])aldi[-\s]+s[üu]d(?![a-zäöüß]))")),
+    ("Budni", re.compile(r"(?i:(?<![a-zäöüß])(?:iwan\s+)?budni(?:kowsky)?(?![a-zäöüß]))")),
+    ("Didi Durstig", re.compile(r"(?i:(?<![a-zäöüß])didi[-\s]*durstig(?![a-zäöüß]))")),
+    ("Dursty", re.compile(r"(?i:(?<![a-zäöüß])dursty(?![a-zäöüß]))")),
+    ("Getränke Hoffmann", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*hoffmann(?![a-zäöüß]))")),
+    ("Getränke Ahlers", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*ahlers(?![a-zäöüß]))")),
+    ("Getränke Essmann", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*essmann(?![a-zäöüß]))")),
+    ("Getränke Quelle", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*quelle(?![a-zäöüß]))")),
+    ("Getränke Star", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*star(?![a-zäöüß]))")),
+    ("Getränke Göbel", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*g[öo]bel(?![a-zäöüß]))")),
+    ("Getränke Pfeifer", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*pfeifer(?![a-zäöüß]))")),
+    ("Getränkeland", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*land(?![a-zäöüß]))")),
+    ("Getränkewelt", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*welt(?![a-zäöüß]))")),
+    ("Logo Getränke", re.compile(r"(?i:(?<![a-zäöüß])logo[-\s]*(?:getr[äa]nke(?:[-\s]*fachmarkt)?)(?![a-zäöüß]))")),
+    ("Trink & Spare", re.compile(r"(?i:(?<![a-zäöüß])trink\s*(?:&|und)\s*spare(?![a-zäöüß]))")),
+    ("Hol'ab!", re.compile(r"(?i:(?<![a-zäöüß])hol['’´]?\s*ab!?(?![a-zäöüß]))")),
+    ("Trinkgut", re.compile(r"(?i:(?<![a-zäöüß])trinkgut(?![a-zäöüß]))")),
+    ("Fristo", re.compile(r"(?i:(?<![a-zäöüß])fristo(?![a-zäöüß]))")),
+    ("Sagasser", re.compile(r"(?i:(?<![a-zäöüß])sagasser(?![a-zäöüß]))")),
+    ("Finkbeiner", re.compile(r"(?i:(?<![a-zäöüß])finkbeiner(?![a-zäöüß]))")),
+    ("Orterer", re.compile(r"(?i:(?<![a-zäöüß])orterer(?![a-zäöüß]))")),
+    ("GEFAKO", re.compile(r"(?i:(?<![a-zäöüß])gefako(?![a-zäöüß]))")),
+    ("E-Center", re.compile(r"(?i:(?<![a-zäöüß])(?:e[-\s]*center|edeka[-\s]*center)(?![a-zäöüß]))")),
+    ("Marktkauf", re.compile(r"(?i:(?<![a-zäöüß])marktkauf(?![a-zäöüß]))")),
+    ("NP-Markt", re.compile(r"(?i:(?<![a-zäöüß])np[-\s]*(?:markt|discount)(?![a-zäöüß]))|(?<![a-zäöüß])NP(?![a-zäöüß0-9])")),
+    ("diska", re.compile(r"(?i:(?<![a-zäöüß])diska(?![a-zäöüß]))")),
+    ("nah & gut", re.compile(r"(?i:(?<![a-zäöüß])nah\s*(?:&|und)\s*gut(?![a-zäöüß]))")),
+    ("Nahkauf", re.compile(r"(?i:(?<![a-zäöüß])nahkauf(?![a-zäöüß]))")),
+    ("REWE", re.compile(r"(?i:(?<![a-zäöüß])rewe(?:\s*(?:center|city|markt|to\s*go|xl))?(?![a-zäöüß]))")),
+    ("EDEKA", re.compile(r"(?i:(?<![a-zäöüß])edeka(?:\s*neukauf)?(?![a-zäöüß]))")),
+    ("Lidl", re.compile(r"(?i:(?<![a-zäöüß])lidl(?![a-zäöüß]))")),
+    ("Penny", re.compile(r"(?i:(?<![a-zäöüß])penny(?:[-\s]*markt)?(?![a-zäöüß]))")),
+    ("Kaufland", re.compile(r"(?i:(?<![a-zäöüß])kaufland(?![a-zäöüß]))")),
+    ("Globus", re.compile(r"(?i:(?<![a-zäöüß])globus(?![a-zäöüß]))(?!\s*baumarkt)")),
+    ("Norma", re.compile(r"(?i:(?<![a-zäöüß])norma(?![a-zäöüß]))")),
+    ("Tegut", re.compile(r"(?i:(?<![a-zäöüß])tegut(?![a-zäöüß]))")),
+    ("V-Markt", re.compile(r"(?i:(?<![a-zäöüß])v[-\s]?markt(?![a-zäöüß]))")),
+    ("Combi", re.compile(r"(?i:(?<![a-zäöüß])combi(?![a-zäöüß]))")),
+    ("Famila", re.compile(r"(?i:(?<![a-zäöüß])famila(?:\s*(?:nordost|nordwest))?(?![a-zäöüß]))")),
+    ("Markant", re.compile(r"(?i:(?<![a-zäöüß])markant(?![a-zäöüß]))")),
+    ("Jibi", re.compile(r"(?i:(?<![a-zäöüß])jibi(?![a-zäöüß]))")),
+    ("Inkoop", re.compile(r"(?i:(?<![a-zäöüß])inkoop(?![a-zäöüß]))")),
+    ("Multi", re.compile(r"(?i:(?<![a-zäöüß])multi[-\s]*(?:markt|s[üu]d|nord)?(?![a-zäöüß]))(?=\s*(?:markt|s[üu]d|nord|prospekt|angebot|\d|$))")),
+    ("Citti", re.compile(r"(?i:(?<![a-zäöüß])citti(?:[-\s]*markt)?(?![a-zäöüß]))")),
+    ("Konsum", re.compile(r"(?i:(?<![a-zäöüß])konsum(?:\s*(?:leipzig|dresden|markt))?(?![a-zäöüß]))")),
+    ("Feneberg", re.compile(r"(?i:(?<![a-zäöüß])feneberg(?![a-zäöüß]))")),
+    ("Mix Markt", re.compile(r"(?i:(?<![a-zäöüß])mix[-\s]*markt(?![a-zäöüß]))")),
+    ("CAP-Markt", re.compile(r"(?i:(?<![a-zäöüß])cap[-\s]*markt(?![a-zäöüß]))|(?<![a-zäöüß])CAP(?![a-zäöüß0-9])")),
+    ("Tante Enso", re.compile(r"(?i:(?<![a-zäöüß])tante[-\s]*enso(?![a-zäöüß]))")),
+    ("Simmel", re.compile(r"(?i:(?<![a-zäöüß])simmel(?![a-zäöüß]))")),
+    ("Wasgau", re.compile(r"(?i:(?<![a-zäöüß])wasgau(?![a-zäöüß]))")),
+    ("K+K", re.compile(r"(?i:(?<![a-zäöüß])(?:k\s*\+\s*k|klaas\s*(?:&|und)\s*kock)(?![a-zäöüß]))")),
+    ("HIT", re.compile(r"(?i:(?<![a-zäöüß])hit[-\s]*(?:markt|supermarkt|verbraucher)(?![a-zäöüß]))|(?<![a-zäöüß])(?:HIT|Hit)(?![a-zäöüß])")),
+    ("Rossmann", re.compile(r"(?i:(?<![a-zäöüß])rossmann(?![a-zäöüß]))")),
+    ("Müller", re.compile(r"(?i:(?<![a-zäöüß])m[üu]ller(?![a-zäöüß]))(?!\s*(?:b[äa]ck|fleisch|metzg|milch))")),
+    ("dm", re.compile(r"(?i:(?<![a-zäöüß])dm[-\s]+drogerie(?:\s+markt)?(?![a-zäöüß]))|(?<![a-zäöüß])dm(?![a-zäöüß0-9²³])")),
+    ("Thomas Philipps", re.compile(r"(?i:(?<![a-zäöüß])thomas[-\s]*philipps(?![a-zäöüß]))")),
+    ("Mäc-Geiz", re.compile(r"(?i:(?<![a-zäöüß])m[äa]c[-\s]*geiz(?![a-zäöüß]))")),
+    ("Action", re.compile(r"(?i:(?<![a-zäöüß])action(?![a-zäöüß]))")),
+    ("Jawoll", re.compile(r"(?i:(?<![a-zäöüß])jawoll(?![a-zäöüß]))")),
+    ("Woolworth", re.compile(r"(?i:(?<![a-zäöüß])woolworth(?![a-zäöüß]))")),
+    ("Zimmermann", re.compile(r"(?i:(?<![a-zäöüß])zimmermann(?![a-zäöüß]))")),
+    ("Kodi", re.compile(r"(?i:(?<![a-zäöüß])kodi(?![a-zäöüß]))")),
+    # Allgemeine Rückfall-Namen (werden bei spezifischem Treffer automatisch entfernt)
+    ("Netto", re.compile(r"(?i:(?<![a-zäöüß])netto(?![a-zäöüß])(?!\s*(?:preis|betrag|gewicht|inhalt|menge|€|eur)))")),
+    ("Aldi", re.compile(r"(?i:(?<![a-zäöüß])aldi(?![a-zäöüß]))")),
 ]
 
-STORE_CANONICAL = {
-    "netto": "Netto Marken-Discount",
+SPECIFIC_OVERRIDES = {
+    "Netto Marken-Discount": {"Netto"},
+    "Netto mit dem Scottie": {"Netto"},
+    "Aldi Nord": {"Aldi"},
+    "Aldi Süd": {"Aldi"},
+    "E-Center": {"EDEKA"},
+    "Marktkauf": {"EDEKA"},
+    "NP-Markt": {"EDEKA"},
+    "diska": {"EDEKA"},
+    "nah & gut": {"EDEKA"},
+    "Nahkauf": {"REWE"},
+    "Budni": {"EDEKA"},
 }
 
 DATE_RANGE_RE = re.compile(
@@ -82,17 +167,17 @@ UVP_RE = re.compile(r"\b(?:uvp|statt|normalpreis|einzelpreis)\s*[:=\-]?\s*(\d+[.
 
 APP_NAME_PART = (
     r"(?:penny[\s\-]*|lidl[\s\-]*|netto[\s\-]*|edeka[\s\-]*|"
-    r"rewe[\s\-]*|kaufland[\s\-]*|markt[\s\-]*)?"
+    r"rewe[\s\-]*|kaufland[\s\-]*|budni[\s\-]*|markt[\s\-]*)?"
     r"(?:app|plus|card|karte|bonus|genuss\+)"
 )
 APP_NAME_RE = re.compile(
     r"\b(penny[\s\-]*app|lidl[\s\-]*plus|kaufland[\s\-]*card|rewe[\s\-]*bonus|"
-    r"netto[\s\-]*app|edeka[\s\-]*app|genuss\+|markt[\s\-]*app)\b",
+    r"netto[\s\-]*app|edeka[\s\-]*app|budni[\s\-]*app|genuss\+|markt[\s\-]*app)\b",
     re.IGNORECASE,
 )
 APP_KEYWORDS = re.compile(
     r"\b(?:app|lidl\s*plus|kaufland\s*card|rewe\s*bonus|genuss\+|"
-    r"penny\s*app|netto\s*app|edeka\s*app)\b",
+    r"penny\s*app|netto\s*app|edeka\s*app|budni\s*app)\b",
     re.IGNORECASE,
 )
 NO_APP_RE = re.compile(
@@ -125,7 +210,8 @@ NOTE_RE = re.compile(
 
 
 def build_vision_prompt(store_hint: str) -> str:
-    return f"""Analysiere dieses Bild eines deutschen Supermarkt-Angebots für Monster Energy (Markt: {store_hint}).
+    hint_label = store_hint or "unbekannt"
+    return f"""Analysiere dieses Bild eines deutschen Supermarkt-, Drogerie-, Sonderposten- oder Getränkemarkt-Angebots für Monster Energy (Hinweis: {hint_label}).
 Gib ausschließlich ein gültiges JSON-Array mit genau 1 Objekt zurück (kein Markdown, keine Erklärungen).
 
 ZUERST prüfen (Feld "is_flyer_with_prices"):
@@ -136,7 +222,9 @@ ZUERST prüfen (Feld "is_flyer_with_prices"):
 Schema (nutze echte ausgelesene Werte oder null; niemals Platzhalter erfinden):
 {{
   "is_flyer_with_prices": false,
-  "store": "{store_hint}",
+  "detected_store": null,
+  "netto_variant": null,
+  "store": "{hint_label}",
   "product": null,
   "volume_l": null,
   "pfand": null,
@@ -151,6 +239,10 @@ Schema (nutze echte ausgelesene Werte oder null; niemals Platzhalter erfinden):
   "note": null,
   "valid_until": null
 }}
+
+Regeln zur Markterkennung:
+- "detected_store": exakter Name der Handelskette laut Logo/Text im Bild (z.B. "Budni", "Didi Durstig", "Netto mit dem Scottie", "Netto Marken-Discount"), sonst null.
+- "netto_variant": NUR bei Netto-Angeboten "scottie" (gelb-schwarzer Netto mit schwarzem Scottie-Hund / Netto ApS) oder "marken-discount" (rot-gelber Netto Marken-Discount), sonst null.
 
 Regeln, wenn "is_flyer_with_prices": true ist:
 - Jedes Element in "tiers" hat die Schlüssel: min_qty (int), price (float), liter_price (float oder null), discount_pct (positiver int oder null), savings (float oder null).
@@ -269,25 +361,109 @@ def clean_str(value):
 
 
 def normalize_text(text: str) -> str:
-    t = text.replace("\xa0", " ").replace("\u202f", " ").replace("−", "-")
+    t = (text or "").replace("\xa0", " ").replace("\u202f", " ").replace("−", "-")
     t = re.sub(r"(\d+[.,]\d{2})[¹²³⁴⁵⁶⁷⁸⁹⁰\*]+", r"\1", t)
     return " ".join(t.split())
 
 
+def extract_retailer_slug_text(href: str) -> str:
+    if not href:
+        return ""
+    path = urlsplit(href).path.lower()
+    parts = [p for p in path.split("/") if p]
+    generic = {
+        "angebote", "angebot", "prospekte", "prospekt", "filialen",
+        "filiale", "haendler", "markt", "maerkte", "supermarkt",
+        "discounter", "drogerie", "getraenkemarkt", "monster",
+        "energy", "drink", "monster-energy", "deals", "detail",
+        "suche", "anzeigen", "aktuelle", "woche",
+    }
+    kept = []
+    for p in parts:
+        if re.fullmatch(r"[\da-f\-]{20,}", p) or re.fullmatch(r"\d+", p):
+            continue
+        if p in generic:
+            continue
+        cleaned = re.sub(r"[-_]+", " ", p).strip()
+        if cleaned:
+            kept.append(cleaned)
+    return " ".join(kept[:2])
+
+
 def matched_stores(text: str) -> list:
-    low = (text or "").lower()
+    if not text:
+        return []
+    working = text
     found = []
-    for s in STORES:
-        if s.lower() in low:
-            canon = STORE_CANONICAL.get(s.lower(), s)
-            if canon not in found:
-                found.append(canon)
+    for canon, pattern in STORE_PATTERNS:
+        hits = list(pattern.finditer(working))
+        if not hits:
+            continue
+        if canon not in found:
+            found.append(canon)
+        chars = list(working)
+        for m in hits:
+            for i in range(m.start(), m.end()):
+                chars[i] = " "
+        working = "".join(chars)
+
+    if len(found) > 1:
+        drop = set()
+        for s in found:
+            drop |= SPECIFIC_OVERRIDES.get(s, set())
+        filtered = [s for s in found if s not in drop]
+        if filtered:
+            found = filtered
+
     return found
 
 
 def canonical_store(text: str):
     ms = matched_stores(text)
     return ms[0] if ms else None
+
+
+def guess_unknown_store_name(img_alt: str, href: str):
+    stop = {
+        "monster", "energy", "drink", "zero", "ultra", "angebot", "angebote",
+        "prospekt", "prospekte", "woche", "dose", "dosen", "versch", "sorten",
+        "bild", "vorschau", "detailbild", "flyer", "logo", "preis", "supermarkt",
+    }
+    for source in (img_alt or "", extract_retailer_slug_text(href)):
+        cleaned = normalize_text(re.sub(r"\b\d+[.,]\d{2}\b|€|\b0[.,]5\s*l\b", " ", source))
+        if not cleaned:
+            continue
+        words = [w for w in re.split(r"[\s,|/–—]+", cleaned) if w]
+        kept = [w for w in words if w.lower().strip(".,:;-()") not in stop and len(w) >= 2]
+        if kept and len(" ".join(kept[:3])) <= 36:
+            guess = " ".join(kept[:3]).strip(" .,-:;")
+            if guess and not guess.isdigit():
+                return guess
+    return None
+
+
+def resolve_vision_store(store_hint: str, item: dict) -> str:
+    netto_variant = (clean_str(item.get("netto_variant")) or "").lower()
+    detected_raw = clean_str(item.get("detected_store")) or clean_str(item.get("store"))
+
+    if store_hint in ("Netto", "Netto Marken-Discount", "Netto mit dem Scottie"):
+        if "scottie" in netto_variant or "hund" in netto_variant or "schwarz" in netto_variant:
+            return "Netto mit dem Scottie"
+        if "marken" in netto_variant or "rot" in netto_variant:
+            return "Netto Marken-Discount"
+        if detected_raw:
+            det = canonical_store(detected_raw)
+            if det in ("Netto mit dem Scottie", "Netto Marken-Discount"):
+                return det
+        return store_hint
+
+    if not store_hint or store_hint == "Unbekannter Markt":
+        if detected_raw:
+            det = canonical_store(detected_raw)
+            return det or detected_raw[:60]
+        return store_hint or "Unbekannter Markt"
+
+    return store_hint
 
 
 def parse_date_de(date_str):
@@ -521,11 +697,12 @@ def is_single_offer_node(node: dict, blob: str, folder_id: str, other_folder_ids
         if folder_id not in blob_low:
             return False
     else:
-        store_token = store.lower().split()[0]
+        store_token = (store or "").lower().split()[0]
+        if not store_token or store_token == "unbekannter":
+            return False
         if not (store_token in blob_low and "monster" in blob_low and "content-media.bonial.biz" in blob_low):
             return False
 
-    # Container mit einer Liste mehrerer verschiedener Angebote ablehnen
     for k, v in node.items():
         if isinstance(v, list) and len(v) > 1 and str(k).lower() not in ("images", "image", "media", "assets"):
             child_folders = set()
@@ -577,7 +754,6 @@ def extract_from_next_data(soup: BeautifulSoup, base_url: str, folder_id: str, s
             if isinstance(v, (dict, list)):
                 stack.append(v)
 
-    # Aufsteigend nach Größe: den kleinsten Einzel-Angebotsknoten zuerst wählen
     matched_nodes.sort(key=lambda x: (x[0], x[1]))
     found_imgs = []
     text_hints = []
@@ -610,7 +786,6 @@ def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str, other_
         soup = BeautifulSoup(decode_html(resp), "html.parser")
         imgs = []
 
-        # Meta-Tags gehören direkt zu genau diesem Angebot
         for meta_prop in ("og:image", "twitter:image"):
             tag = soup.find("meta", attrs={"property": meta_prop}) or soup.find("meta", attrs={"name": meta_prop})
             if tag and tag.get("content"):
@@ -618,7 +793,6 @@ def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str, other_
                 if not is_bad_image_url(full) and not is_foreign_image(full, other_folder_ids, other_img_bases):
                     imgs.append((f"detail-{meta_prop}", full))
 
-        # <img>-Tags nur übernehmen, wenn sie exakt aus demselben Bonial-Ordner stammen
         if folder_id:
             for img_tag in soup.find_all("img"):
                 best = pick_best_image_from_tag(img_tag, resp.url)
@@ -697,7 +871,6 @@ def build_image_candidates(card: dict, listing_soup: BeautifulSoup, other_folder
     if d_hints:
         print(f"    Detail-Hinweise ({store}): {' | '.join(d_hints[:4])}")
 
-    # Für neu gefundene URLs dieses Angebots ggf. ebenfalls main.jpg prüfen
     extra_sibs = []
     for _, u in raw_list:
         if not is_foreign_image(u, other_folder_ids, other_img_bases):
@@ -715,7 +888,7 @@ def build_image_candidates(card: dict, listing_soup: BeautifulSoup, other_folder
             best_per_base[base] = (sc, url, label)
 
     ordered = sorted(best_per_base.values(), key=lambda x: x[0], reverse=True)
-    print(f"    Bild-Kandidaten ({store}): {len(ordered)} gefunden (fremde Ordner gesperrt: {sorted(other_folder_ids)})")
+    print(f"    Bild-Kandidaten ({store}): {len(ordered)} gefunden (fremde Ordner gesperrt: {len(other_folder_ids)})")
     for sc, u, lbl in ordered[:6]:
         print(f"      [{sc:>3}] {lbl}: {u}")
     return ordered
@@ -888,13 +1061,27 @@ def parse_gemini_json(raw_text: str) -> list:
     return []
 
 
-def extract_meinprospekt_validity(soup: BeautifulSoup, today: date) -> dict:
+def collect_element_store_text(el, img_tag, base_url: str) -> tuple:
+    text = normalize_text(el.get_text(" ", strip=True))
+    alt = normalize_text(img_tag.get("alt") or "") if img_tag else ""
+    title = normalize_text(img_tag.get("title") or "") if img_tag else ""
+    aria = normalize_text(el.get("aria-label") or "")
+    link_tag = el if el.name == "a" and el.get("href") else el.find("a", href=True)
+    href = urljoin(base_url, link_tag["href"]) if link_tag and link_tag.get("href") else ""
+    slug_text = extract_retailer_slug_text(href)
+    combined = " | ".join(part for part in (text, alt, title, aria, slug_text) if part)
+    return text, alt, href, combined
+
+
+def extract_meinprospekt_validity(soup: BeautifulSoup, base_url: str, today: date) -> dict:
     validity = {}
     for el in soup.select("a, article, li, div"):
         text = normalize_text(el.get_text(" ", strip=True))
         if not (15 <= len(text) <= 280):
             continue
-        stores = matched_stores(text)
+        img = el.find("img")
+        _, _, _, combined = collect_element_store_text(el, img, base_url)
+        stores = matched_stores(combined)
         if len(stores) != 1:
             continue
         v_from, v_until = parse_date_range(text, today=today)
@@ -934,7 +1121,7 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
                 continue
 
             blob = json.dumps(
-                {k: node.get(k) for k in ("name", "title", "description", "seller", "brand", "publisher") if k in node},
+                {k: node.get(k) for k in ("name", "title", "description", "seller", "brand", "publisher", "retailer", "url") if k in node},
                 ensure_ascii=False,
             )
             if "monster" in blob.lower():
@@ -956,6 +1143,8 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
                 if store and price_val and 0.39 <= price_val <= 1.79 and (store, img_url) not in seen:
                     seen.add((store, img_url))
                     v_from, v_until = validity_map.get(store, (None, None))
+                    node_url = node.get("url")
+                    offer_url = urljoin(base_url, node_url) if isinstance(node_url, str) and node_url else base_url
                     found.append({
                         "store": store,
                         "product": str(node.get("name") or node.get("title") or "Monster Energy 0,5 l")[:100],
@@ -964,7 +1153,7 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
                         "valid_from": v_from,
                         "valid_until": v_until,
                         "image_url": img_url,
-                        "url": base_url,
+                        "url": offer_url,
                         "source": "MeinProspekt (JSON)",
                     })
 
@@ -987,8 +1176,10 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
     if heading:
         print(f"Abschnitt gefunden: '{normalize_text(heading.get_text(' ', strip=True))}'")
         for el in heading.find_all_next():
-            if el.name in ("h2", "h3") and "monster" not in el.get_text(" ", strip=True).lower():
-                break
+            if el.name in ("h2", "h3"):
+                htxt = el.get_text(" ", strip=True).lower()
+                if "monster" not in htxt and "angebot" not in htxt:
+                    break
             if el.name in ("a", "article", "li", "div"):
                 candidate_tags.append(el)
     else:
@@ -1000,29 +1191,43 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         imgs = el.find_all("img")
         if len(imgs) != 1:
             continue
-        text = normalize_text(el.get_text(" ", strip=True))
-        if not (15 <= len(text) <= 320):
-            continue
-        stores = matched_stores(text)
-        if len(stores) != 1:
+        text, alt, href, combined = collect_element_store_text(el, imgs[0], base_url)
+        if not (12 <= len(text) <= 340):
             continue
         if not re.search(r"\d+[.,]\d{2}", text):
+            continue
+
+        stores = matched_stores(combined)
+        if len(stores) > 1:
             continue
 
         img_url = pick_best_image_from_tag(imgs[0], base_url)
         if not img_url:
             continue
 
-        raw_cards.append((stores[0], img_url, len(text), el, text))
+        if len(stores) == 1:
+            store_name = stores[0]
+            known = True
+        else:
+            # Unbekannte regionale Kette im Monster-Abschnitt nicht stillschweigend verlieren
+            if not heading or not href:
+                continue
+            low_comb = combined.lower()
+            if "monster" not in low_comb and not re.search(r"/filialen/|/prospekt|/angebot", href.lower()):
+                continue
+            store_name = guess_unknown_store_name(alt, href) or "Unbekannter Markt"
+            known = False
 
-    best_per_key = {}
-    for store, img_url, tlen, el, text in raw_cards:
-        key = (store, img_url)
-        if key not in best_per_key or tlen < best_per_key[key][0]:
-            best_per_key[key] = (tlen, el, text)
+        raw_cards.append((store_name, known, img_url, len(text), el, text, href))
+
+    best_per_img = {}
+    for store_name, known, img_url, tlen, el, text, href in raw_cards:
+        key = strip_query(img_url)
+        if key not in best_per_img or (known and not best_per_img[key][1]) or (known == best_per_img[key][1] and tlen < best_per_img[key][2]):
+            best_per_img[key] = (store_name, known, tlen, el, text, href, img_url)
 
     cards = []
-    for (store, img_url), (_, el, text) in best_per_key.items():
+    for _, (store_name, known, _, el, text, href, img_url) in best_per_img.items():
         no_liter = strip_liter_prices(text)
 
         from_m = FROM_PRICE_RE.search(no_liter)
@@ -1038,8 +1243,7 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         if uvp is not None and uvp <= teaser_price:
             uvp = None
 
-        link_tag = el if el.name == "a" and el.get("href") else el.find("a", href=True)
-        link_url = urljoin(base_url, link_tag["href"]) if link_tag and link_tag.get("href") else base_url
+        link_url = href or base_url
 
         prod = "Monster Energy 0,5 l"
         if "energy-drink" in text.lower():
@@ -1047,9 +1251,18 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         elif "energy drink" in text.lower():
             prod = "Monster Energy Drink 0,5 l"
 
-        v_from, v_until = validity_map.get(store, (None, None))
+        v_from, v_until = validity_map.get(store_name, (None, None))
+        if not v_until:
+            v_from_t, v_until_t = parse_date_range(text)
+            if v_until_t:
+                v_from, v_until = v_from_t, v_until_t
+
+        if not known:
+            print(f"    Hinweis: Neuer/unbekannter Markt erkannt -> '{store_name}' (Vision prüft Logo)")
+
         cards.append({
-            "store": store,
+            "store": store_name,
+            "store_known": known,
             "product": prod,
             "volume_l": 0.5,
             "uvp": uvp,
@@ -1157,7 +1370,7 @@ def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: st
                     )
                     return "packshot", None
 
-                item["store"] = store_hint or canonical_store(item.get("store"))
+                item["store"] = resolve_vision_store(store_hint, item)
                 item["valid_from"] = valid_from
                 item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
                 item["image_url"] = chosen_url
@@ -1271,7 +1484,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             f"'__NEXT_DATA__'={bool(soup.find('script', id='__NEXT_DATA__'))}"
         )
 
-        validity_map = extract_meinprospekt_validity(soup, today)
+        validity_map = extract_meinprospekt_validity(soup, resp.url, today)
         print(f"Gefundene Gültigkeiten: {validity_map}")
 
         cards = extract_meinprospekt_cards(soup, resp.url, validity_map)
@@ -1279,9 +1492,9 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             cards = parse_json_ld_or_next(soup, resp.url, validity_map)
         print(f"Gefundene MeinProspekt-Detailkarten: {len(cards)}")
 
-        # Vorab pro Markt eigene Ordner-ID und eigene Bild-URL erfassen, damit nichts vermischt wird
-        card_folders = {c["store"]: extract_bonial_folder_id(c.get("image_url")) for c in cards}
-        card_img_bases = {c["store"]: strip_query(c.get("image_url")) for c in cards if c.get("image_url")}
+        # Isolation per Karten-Index statt nur per Name (wichtig bei zwei verschiedenen Netto-Karten)
+        card_folders = {idx: extract_bonial_folder_id(c.get("image_url")) for idx, c in enumerate(cards)}
+        card_img_bases = {idx: strip_query(c.get("image_url")) for idx, c in enumerate(cards) if c.get("image_url")}
         used_img_bases = set()
 
         has_vision = bool(api_key and primary_model)
@@ -1292,15 +1505,15 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             img_url = card.get("image_url")
             store = card["store"]
             v_until = card.get("valid_until")
-            own_folder = card_folders.get(store)
-            other_folder_ids = {fid for st, fid in card_folders.items() if st != store and fid and fid != own_folder}
-            other_img_bases = {b for st, b in card_img_bases.items() if st != store and b} | set(used_img_bases)
+            own_folder = card_folders.get(idx)
+            other_folder_ids = {fid for i, fid in card_folders.items() if i != idx and fid and fid != own_folder}
+            other_img_bases = {b for i, b in card_img_bases.items() if i != idx and b} | set(used_img_bases)
 
             print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {v_until} | Ordner={own_folder or '-'} | Karten-Bild={img_url}")
 
             ckey = strip_query(img_url)
             cached = vision_cache.get(ckey) if ckey else None
-            if cached is None and v_until:
+            if cached is None and v_until and store not in ("Netto", "Unbekannter Markt"):
                 cached = vision_by_store.get((store, v_until))
             if cached is not None and is_foreign_image(cached.get("image_url"), other_folder_ids, other_img_bases):
                 print("    (Cache-Eintrag verworfen – Bild gehört zu anderem Markt!)")
@@ -1314,7 +1527,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                 cached_copy["_priority"] = 4
                 if cached_copy.get("image_url"):
                     used_img_bases.add(strip_query(cached_copy["image_url"]))
-                print("    (Geprüftes Prospekt-Vision-Ergebnis aus Cache wiederverwendet)")
+                print(f"    (Geprüftes Prospekt-Vision-Ergebnis aus Cache wiederverwendet: {cached_copy['store']})")
                 results.append(cached_copy)
                 continue
 
@@ -1462,12 +1675,15 @@ def scrape_fallback_urls(today: date, skip_stores: set) -> list:
                 continue
             soup = BeautifulSoup(decode_html(resp), "html.parser")
             for block in soup.select("article, tr, li, div[class*='angebot'], div[class*='offer'], div[class*='card']"):
-                text = block.get_text(" ", strip=True)
-                img = block.find("img", alt=True)
-                hint = canonical_store(text) or (canonical_store(img["alt"]) if img else None)
-                if not hint or hint in skip_stores:
+                img = block.find("img")
+                text, _, href, combined = collect_element_store_text(block, img, resp.url)
+                stores = matched_stores(combined)
+                if len(stores) != 1:
                     continue
-                item = parse_fallback_text(text, store_hint=hint, url=resp.url, today=today)
+                hint = stores[0]
+                if hint in skip_stores:
+                    continue
+                item = parse_fallback_text(text, store_hint=hint, url=href or resp.url, today=today)
                 if item:
                     found.append(item)
         except Exception as e:
@@ -1486,7 +1702,6 @@ def load_active_cached(today: date):
             old = json.load(f)
         deals = old.get("deals", [])
 
-        # Bild-URLs, die auf mehr als einem Markt liegen, als fehlerhaft aussortieren
         img_counts = {}
         for d in deals:
             b = strip_query(d.get("image_url") or "")
@@ -1515,7 +1730,8 @@ def load_active_cached(today: date):
             )
             if src == "MeinProspekt (Vision)" and "lite" not in vm and img_url and has_rich_data and verified_flyer:
                 vision_cache[img_base] = d
-                vision_by_store[(d["store"], v_until)] = d
+                if d.get("store") not in ("Netto", "Unbekannter Markt"):
+                    vision_by_store[(d["store"], v_until)] = d
             elif "Prospekt (Screenshot)" in src:
                 screenshot_cache[(d["store"], v_until)] = d
     except Exception as e:
@@ -1555,7 +1771,12 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
             ),
             reverse=True,
         )
-        fin = finalize_deal(items[0])
+        winner = dict(items[0])
+        if not winner.get("image_url"):
+            img_donor = next((i for i in items if i.get("image_url")), None)
+            if img_donor:
+                winner["image_url"] = img_donor["image_url"]
+        fin = finalize_deal(winner)
         if fin:
             final.append(fin)
 
@@ -1566,38 +1787,25 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
 def run_self_test():
     today = date(2026, 12, 29)
     print("=== SELBSTTEST (Stand 29.12.2026) ===")
+    for sample in (
+        "Netto Marken-Discount Monster Energy 0,77 €",
+        "Netto mit dem Scottie Monster Energy 0,88 €",
+        "Netto (schwarz) Monster Energy 0,88 €",
+        "Netto Monster Energy 0,88 €",
+        "Budni Monster Energy 0,99 €",
+        "Didi Durstig Monster Energy 0,88 €",
+        "NP-Markt Monster Energy 0,95 €",
+        "dm Monster Energy 1,19 €",
+        "Schnittpreis Nettopreis Monster",
+        "Netto | netto marken discount",
+    ):
+        print(f"  {sample!r} -> {matched_stores(sample)}")
+
+    print("Slug-Test:", extract_retailer_slug_text("https://www.meinprospekt.de/filialen/netto-mit-dem-scottie-berlin/12345"))
+    print("Vision-Netto-Test:", resolve_vision_store("Netto", {"netto_variant": "scottie"}))
+    print("Literpreis-Filter:", strip_liter_prices("V-Markt Monster 0,88 € (1 l = 1.76)"))
     for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
         print(s, "->", parse_date_range(s, today=today))
-
-    print("Literpreis-Filter:", strip_liter_prices("V-Markt Monster 0,88 € (1 l = 1.76)"))
-
-    fake_next = {
-        "props": {
-            "offers": [
-                {
-                    "store": "Netto",
-                    "image": "https://content-media.bonial.biz/6c90870f-8daf-49ca-8e6b-98d914385864/main.jpg",
-                    "title": "Monster Energy Drink",
-                },
-                {
-                    "store": "Penny",
-                    "image": "https://content-media.bonial.biz/e267a83a-a717-426b-a97b-e911626b16c0/138072c2-9237-4e22-9965-4d3553f3f6e1.jpg",
-                    "title": "Monster Energy-Drink",
-                },
-            ]
-        }
-    }
-    soup = BeautifulSoup(f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(fake_next)}</script>', "html.parser")
-    imgs, _ = extract_from_next_data(
-        soup,
-        MEINPROSPEKT_URL,
-        "e267a83a-a717-426b-a97b-e911626b16c0",
-        "Penny",
-        {"6c90870f-8daf-49ca-8e6b-98d914385864"},
-        {"https://content-media.bonial.biz/6c90870f-8daf-49ca-8e6b-98d914385864/main.jpg"},
-        "list-json",
-    )
-    print("Isolations-Test Penny (darf kein 6c90870f enthalten):", imgs)
 
 
 def fetch_deals():
@@ -1606,7 +1814,9 @@ def fetch_deals():
     print(f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | Cache: {len(vision_cache)} Vision, {len(screenshot_cache)} Screenshot")
 
     mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store)
-    covered_stores = {i["store"] for i in mp_items} | {s for (s, _) in screenshot_cache}
+    covered_stores = {
+        i["store"] for i in mp_items if i.get("_priority", 1) >= 3
+    } | {s for (s, _) in screenshot_cache}
     fb_items = scrape_fallback_urls(today, skip_stores=covered_stores)
 
     final_deals = merge_all(mp_items + fb_items, screenshot_cache, today)
@@ -1631,5 +1841,4 @@ if __name__ == "__main__":
     if "--test" in sys.argv:
         run_self_test()
     else:
-        fetch_deals()
         fetch_deals()
