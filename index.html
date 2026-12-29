@@ -2133,7 +2133,7 @@
           const pct = d.app_discount_pct ? ` (-${d.app_discount_pct} %)` : '';
           condText = `mit ${escapeHtml(d.app_name || 'App')}${pct}`;
         } else if (d.best_price_is_from) {
-          condText = d.image_url ? 'Staffel/App siehe Bild' : 'Einstiegspreis laut Übersicht';
+          condText = d.image_url ? '' : 'Einstiegspreis laut Übersicht';
         }
 
         let noAppHtml = '';
