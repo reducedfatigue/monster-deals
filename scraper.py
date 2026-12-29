@@ -8,6 +8,8 @@ URLS = [
     "https://www.aktionspreis.de/angebote/monster-energy-0-5l",
     "https://www.aktionspreis.de/angebote/monster-energy-zero-0-5l",
     "https://www.prospektangebote.de/anzeigen/angebote/monster-energy",
+    "https://www.meinprospekt.de/angebote/monster-energy",
+    "https://www.supermarktcheck.de/suche/?q=Monster+Energy",
 ]
 
 HEADERS = {
@@ -27,22 +29,24 @@ STORES = [
     "Nahkauf", "V-Markt", "Wasgau", "K+K"
 ]
 
+APP_KEYWORDS = re.compile(
+    r"\b(app|lidl\s*plus|kaufland\s*card|rewe\s*bonus|genuss\+|penny\s*app|netto\s*app|edeka\s*app)\b",
+    re.IGNORECASE,
+)
 
-def extract_deal_price(text: str):
-    # Literpreise (z. B. "2,01 €/l" oder "1l = 2,01") und Pfand entfernen
+
+def extract_prices(text: str):
+    # Literpreise (z. B. "2,01 €/l") und Pfand entfernen
     cleaned = re.sub(r"\d+[.,]\d{2}\s*€?\s*/\s*(l|liter|kg)", "", text, flags=re.I)
     cleaned = re.sub(r"(1\s*l|liter|pfand|uvp|statt)\s*[:=]?\s*\d+[.,]\d{2}", "", cleaned, flags=re.I)
 
     matches = re.findall(r"(\d+[.,]\d{2})", cleaned)
-    valid_prices = []
-    for m in matches:
-        val = float(m.replace(",", "."))
-        # Nur realistische Aktionspreise für eine 0,5l-Dose (0,59 € bis 1,39 €)
-        if 0.59 <= val <= 1.39:
-            valid_prices.append(val)
-
-    # Wenn mehrere Preise im Block stehen, nimm den günstigsten
-    return min(valid_prices) if valid_prices else None
+    valid_prices = sorted(set(
+        float(m.replace(",", "."))
+        for m in matches
+        if 0.59 <= float(m.replace(",", ".")) <= 1.79
+    ))
+    return valid_prices
 
 
 def find_store(text: str):
@@ -57,6 +61,7 @@ def fetch_deals():
     deals = []
 
     for url in URLS:
+        found_on_url = 0
         try:
             print(f"Prüfe: {url}")
             resp = requests.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
@@ -67,17 +72,24 @@ def fetch_deals():
 
             soup = BeautifulSoup(resp.text, "html.parser")
 
-            for block in soup.select("article, tr, li, div[class*='angebot'], div[class*='offer'], div[class*='item'], div[class*='card']"):
+            for block in soup.select(
+                "article, tr, li, div[class*='angebot'], div[class*='offer'], "
+                "div[class*='item'], div[class*='card'], div[class*='product']"
+            ):
                 text = " ".join(block.get_text(" ", strip=True).split())
-                if len(text) < 10 or len(text) > 300:
+                if len(text) < 10 or len(text) > 450:
                     continue
 
-                # Muss sich wirklich um Monster handeln
                 if "monster" not in text.lower() and "monster" not in url.lower():
                     continue
 
-                price = extract_deal_price(text)
-                if price is None:
+                prices = extract_prices(text)
+                if not prices:
+                    continue
+
+                # Der Hauptpreis muss ein echtes Angebot sein (max. 1,39 €)
+                main_price = prices[0]
+                if main_price > 1.39:
                     continue
 
                 store = find_store(text)
@@ -89,18 +101,27 @@ def fetch_deals():
                 if not store:
                     continue
 
+                app_only = bool(APP_KEYWORDS.search(text))
+                # Wenn App-Deal und ein zweiter höherer Preis im Text steht -> Preis ohne App
+                regular_price = prices[1] if (app_only and len(prices) > 1) else None
+
                 deals.append({
                     "store": store,
                     "product": "Monster Energy 0,5l",
-                    "price": price,
-                    "info": text[:120],
+                    "price": main_price,
+                    "app_only": app_only,
+                    "regular_price": regular_price,
+                    "info": text[:140],
                     "url": resp.url,
                 })
+                found_on_url += 1
+
+            print(f" -> {found_on_url} Roh-Treffer auf dieser Seite")
 
         except Exception as e:
             print(f"Fehler bei {url}: {e}")
 
-    # Pro Supermarkt nur das jeweils günstigste Angebot behalten
+    # Pro Supermarkt das günstigste Angebot behalten
     best_per_store = {}
     for d in deals:
         s = d["store"]
@@ -119,7 +140,8 @@ def fetch_deals():
 
     print(f"Fertig: {len(sorted_deals)} Angebote gespeichert.")
     for d in sorted_deals:
-        print(f" -> {d['store']}: {d['price']:.2f} € ({d['info'][:60]}...)")
+        app_txt = f" [APP | ohne App: {d['regular_price']:.2f} €]" if d["app_only"] and d["regular_price"] else (" [NUR APP]" if d["app_only"] else "")
+        print(f" -> {d['store']}: {d['price']:.2f} €{app_txt}")
 
 
 if __name__ == "__main__":
