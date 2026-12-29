@@ -399,10 +399,10 @@
   </section>
 
   <div class="controls">
-    <select id="sort" aria-label="Sortierung">
-      <option value="effective">Bester Dosenpreis</option>
-      <option value="single_any">1 Dose (mit App)</option>
-      <option value="single_no_app">1 Dose (ohne App)</option>
+   <select id="sort" aria-label="Sortierung">
+      <option value="best_with_app">Bester Dosenpreis (mit App)</option>
+      <option value="best_no_app">Bester Dosenpreis (ohne App)</option>
+      <option value="distance">Entfernung</option>
     </select>
   </div>
 
@@ -2260,12 +2260,31 @@
         return true;
       });
 
-      deals.sort((a, b) => {
-        if (sortMode === 'single_no_app') {
-          return (a.single_can_no_app_price ?? 99) - (b.single_can_no_app_price ?? 99);
+      const bestNoApp = d => {
+        const vals = [];
+        if (d.price_no_app !== null && d.price_no_app !== undefined) vals.push(d.price_no_app);
+        for (const t of d.tiers) {
+          if (t.price !== null && t.price !== undefined) vals.push(t.price);
         }
-        if (sortMode === 'single_any') {
-          return (a.single_can_best_price ?? 99) - (b.single_can_best_price ?? 99);
+        return vals.length ? Math.min(...vals) : null;
+      };
+      const hasDistances = Boolean(locationState && (osmStatus === 'ready' || osmStatus === 'partial'));
+
+      deals.sort((a, b) => {
+        if (sortMode === 'best_no_app') {
+          const na = bestNoApp(a);
+          const nb = bestNoApp(b);
+          const ra = na !== null ? 0 : (!a.app_only && !a.best_price_requires_app && a.best_price_is_from ? 1 : 2);
+          const rb = nb !== null ? 0 : (!b.app_only && !b.best_price_requires_app && b.best_price_is_from ? 1 : 2);
+          if (ra !== rb) return ra - rb;
+          if (ra === 0) return na - nb || a.best_price - b.best_price;
+          return a.best_price - b.best_price;
+        }
+        if (sortMode === 'distance') {
+          const da = hasDistances && typeof osmDistances[a.store] === 'number' ? osmDistances[a.store] : Infinity;
+          const db = hasDistances && typeof osmDistances[b.store] === 'number' ? osmDistances[b.store] : Infinity;
+          if (da !== db) return da - db;
+          return a.best_price - b.best_price;
         }
         return a.best_price - b.best_price;
       });
@@ -2290,7 +2309,7 @@
         } else if (d.app_price !== null && d.price_no_app !== null && d.app_price < d.price_no_app) {
           badges.push(`<span class="badge badge-app-opt">${escapeHtml(d.app_name || 'APP')}-VORTEIL</span>`);
         }
-        if (radiusActive && typeof osmDistances[d.store] === 'number') {
+        if ((radiusActive || (sortMode === 'distance' && hasDistances)) && typeof osmDistances[d.store] === 'number') {
           badges.push(`<span class="badge badge-dist">~${escapeHtml(fmtDist(osmDistances[d.store]))}</span>`);
         }
 
@@ -2613,7 +2632,16 @@
       runRadiusCheck();
     });
 
-    document.getElementById('sort').addEventListener('change', render);
+    document.getElementById('sort').addEventListener('change', () => {
+      const sortMode = document.getElementById('sort').value;
+      if (sortMode === 'distance' && !locationState && !isLocating) {
+        locMessage = 'Für die Sortierung nach Entfernung bitte oben eine PLZ eingeben oder Standort wählen.';
+        locMessageIsError = false;
+      } else if (sortMode !== 'distance' && !locationState && !isLocating && !locMessageIsError) {
+        locMessage = '';
+      }
+      render();
+    });
     document.querySelectorAll('.chip').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.chip').forEach(b => b.classList.remove('active'));
