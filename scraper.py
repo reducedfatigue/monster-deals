@@ -21,6 +21,7 @@ MEINPROSPEKT_URL = "https://www.meinprospekt.de/angebote/monster-energy"
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
 ]
 
 FALLBACK_URLS = [
@@ -795,15 +796,15 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
                     endpoint,
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                     json=payload,
-                    timeout=45,
+                    timeout=60,
                 )
             except requests.exceptions.Timeout:
-                print(f"    Timeout (45s) bei {label} -> wechsle auf nächstes Modell.")
+                print(f"    Timeout (60s) bei {label} -> wechsle auf nächstes Modell.")
                 break
             except requests.exceptions.RequestException as e:
                 print(f"    Verbindungsfehler bei {label}: {e}")
                 if attempt < max_attempts:
-                    time.sleep(5)
+                    time.sleep(15)
                     continue
                 break
 
@@ -850,8 +851,8 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
                 print(f"::warning::API-Key abgelehnt (HTTP {resp.status_code}) – bitte GEMINI_API_KEY prüfen.")
                 return None
             if resp.status_code in (429, 500, 503, 504) and attempt < max_attempts:
-                print("    Überlastung – warte 5 Sekunden für zweiten Versuch...")
-                time.sleep(5)
+                print("    Überlastung – warte 15 Sekunden für zweiten Versuch...")
+                time.sleep(15)
                 continue
             break
 
