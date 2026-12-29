@@ -1,14 +1,57 @@
 {
-  "updated_at": "29.12.2026 07:15",
+  "updated_at": "29.12.2026 08:20",
   "deals": [
     {
+      "store": "Netto Marken-Discount",
+      "product": "Monster Energy Drink 0,5 l (versch. Sorten, auch Zero Zucker)",
+      "volume_l": 0.5,
+      "pfand": 0.25,
+      "uvp": 1.59,
+      "single_price": 1.59,
+      "price_no_app": 1.59,
+      "app_only": false,
+      "app_name": null,
+      "app_price": null,
+      "app_discount_pct": null,
+      "no_app_discount_pct": null,
+      "tiers": [
+        { "min_qty": 2, "price": 0.99, "liter_price": 1.98, "discount_pct": 37, "savings": 1.20 },
+        { "min_qty": 4, "price": 0.88, "liter_price": 1.76, "discount_pct": 44, "savings": 2.84 },
+        { "min_qty": 6, "price": 0.77, "liter_price": 1.54, "discount_pct": 51, "savings": 4.92 }
+      ],
+      "best_price": 0.77,
+      "best_price_min_qty": 6,
+      "best_price_requires_app": false,
+      "single_can_best_price": 1.59,
+      "single_can_no_app_price": 1.59,
+      "note": "Ab 6 Dosen bleibt der Einzelpreis gleich.",
+      "valid_until": null,
+      "source": "Prospekt (Screenshot)",
+      "url": null
+    },
+    {
       "store": "Penny",
-      "product": "Monster Energy 0,5l",
-      "price": 0.88,
-      "app_only": true,
-      "regular_price": null,
-      "info": "noch 4 Tage gültig, bis 02.01.26 0,88 € -45 % Tiefstpreis 1,76 â¬ je Liter | nur gültig mit Penny App 84 weitere Angebote >",
-      "url": "https://www.aktionspreis.de/angebote/monster-energy-0-5l"
+      "product": "Monster Energy-Drink 0,5 l (versch. Sorten)",
+      "volume_l": 0.5,
+      "pfand": 0.25,
+      "uvp": 1.59,
+      "single_price": 0.99,
+      "price_no_app": 0.99,
+      "app_only": false,
+      "app_name": "PENNY App",
+      "app_price": 0.88,
+      "app_discount_pct": 44,
+      "no_app_discount_pct": 37,
+      "tiers": [],
+      "best_price": 0.88,
+      "best_price_min_qty": 1,
+      "best_price_requires_app": true,
+      "single_can_best_price": 0.88,
+      "single_can_no_app_price": 0.99,
+      "note": null,
+      "valid_until": null,
+      "source": "Prospekt (Screenshot)",
+      "url": null
     }
   ]
 }
