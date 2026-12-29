@@ -758,10 +758,12 @@
 
       const clauses = [];
       for (const st of shopTypes) {
-        clauses.push(`nw["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
-        clauses.push(`nw["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
+        clauses.push(`node["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
+        clauses.push(`way["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
+        clauses.push(`node["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
+        clauses.push(`way["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
       }
-      const query = `[out:json][timeout:20];(${clauses.join('')});out center tags qt;`;
+      const query = `[out:json][timeout:20];(${clauses.join('')});out center;`;
       const body = 'data=' + encodeURIComponent(query);
 
       let lastErr = null;
@@ -769,11 +771,18 @@
         try {
           const res = await fetchWithTimeout(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body,
           }, 24000);
           if (!res.ok) {
-            throw new Error(res.status === 429 ? 'HTTP 429 (zu viele Anfragen)' : res.status === 504 ? 'HTTP 504 (Server-Timeout)' : `HTTP ${res.status}`);
+            const errText = await res.text().catch(() => '');
+            const snippet = errText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+            const base = res.status === 429
+              ? 'HTTP 429 (zu viele Anfragen)'
+              : res.status === 504
+                ? 'HTTP 504 (Server-Timeout)'
+                : `HTTP ${res.status}`;
+            throw new Error(snippet && res.status === 400 ? `${base}: ${snippet}` : base);
           }
           const data = await res.json();
           if (data.remark && /runtime error|timed out|too many|out of memory/i.test(data.remark)) {
@@ -883,7 +892,8 @@
         } catch (fbErr) {
           console.warn('Nominatim-Fallback fehlgeschlagen:', fbErr);
           if (!overpassWorked) {
-            throw lastErr;
+            const fbMsg = fbErr && fbErr.message ? fbErr.message : String(fbErr);
+            throw new Error(`${lastErr.message} | Fallback: ${fbMsg}`);
           }
         }
       }
