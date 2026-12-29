@@ -2,7 +2,7 @@
 <html lang="de" data-theme="original">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" id="theme-meta-color" content="#0d0d0d">
   <link rel="manifest" href="manifest.json">
   <title>Monster Deal Finder</title>
@@ -19,8 +19,13 @@
         var saved = localStorage.getItem('monster_deals_theme_v1');
         var theme = saved && Object.prototype.hasOwnProperty.call(bgMap, saved) ? saved : 'original';
         document.documentElement.setAttribute('data-theme', theme);
-        var meta = document.getElementById('theme-meta-color');
-        if (meta) meta.setAttribute('content', bgMap[theme]);
+        var oldMeta = document.getElementById('theme-meta-color');
+        if (oldMeta) oldMeta.remove();
+        var meta = document.createElement('meta');
+        meta.name = 'theme-color';
+        meta.id = 'theme-meta-color';
+        meta.content = bgMap[theme];
+        document.head.appendChild(meta);
       } catch (e) {}
     })();
   </script>
@@ -96,12 +101,15 @@
       --menu-shadow: 0 12px 28px rgba(15, 35, 60, 0.2);
     }
 
-    html[data-theme="zero-ultra"] body {
-      background-color: #cfd7e2;
+    html[data-theme="zero-ultra"] {
+      background-color: #c1ccd8;
       background-image:
         radial-gradient(ellipse 95% 340px at 50% -60px, rgba(255, 255, 255, 0.92), transparent 72%),
         linear-gradient(180deg, #e7ecf2 0%, #cfd7e2 48%, #c1ccd8 100%);
       background-repeat: no-repeat;
+    }
+    html[data-theme="zero-ultra"] body {
+      background: transparent;
     }
     html[data-theme="zero-ultra"] .location-bar,
     html[data-theme="zero-ultra"] .theme-btn,
@@ -234,16 +242,21 @@
     }
 
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body {
-      margin: 0;
+   html {
+      min-height: 100%;
       background-color: var(--bg);
       background-image: radial-gradient(ellipse 90% 340px at 50% -60px, var(--bg-glow), transparent 72%);
       background-repeat: no-repeat;
+    }
+    body {
+      margin: 0;
+      background: transparent;
       color: var(--text);
-      padding: 14px 14px 36px;
+      padding: 14px 14px calc(36px + env(safe-area-inset-bottom, 0px));
       max-width: 640px;
       margin-inline: auto;
       min-height: 100vh;
+      min-height: 100dvh;
     }
 
     header {
@@ -1761,11 +1774,19 @@
       try { localStorage.removeItem(key); } catch (e) {}
     }
 
+    function setSystemBarColor(color) {
+      document.querySelectorAll('meta[name="theme-color"]').forEach(el => el.remove());
+      const meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      meta.id = 'theme-meta-color';
+      meta.content = color;
+      document.head.appendChild(meta);
+    }
+
     function applyTheme(themeId, persist = true) {
       const theme = THEMES.find(t => t.id === themeId) || THEMES[0];
       document.documentElement.setAttribute('data-theme', theme.id);
-      const meta = document.getElementById('theme-meta-color');
-      if (meta) meta.setAttribute('content', theme.metaBg);
+      setSystemBarColor(theme.metaBg);
       const btnIcon = document.getElementById('theme-btn-icon');
       const btnLabel = document.getElementById('theme-btn-label');
       if (btnIcon) btnIcon.innerHTML = theme.canSvg;
