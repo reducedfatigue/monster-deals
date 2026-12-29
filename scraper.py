@@ -35,6 +35,12 @@ HEADERS = {
     "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
 }
 
+IMAGE_HEADERS = {
+    "User-Agent": HEADERS["User-Agent"],
+    "Referer": MEINPROSPEKT_URL,
+    "Accept": "image/jpeg,image/png,image/webp;q=0.9,*/*;q=0.1",
+}
+
 STORES = [
     "Netto Marken-Discount", "Netto", "REWE", "EDEKA", "Lidl",
     "Aldi Nord", "Aldi Süd", "Aldi", "Penny", "Kaufland",
@@ -59,10 +65,6 @@ DATE_RANGE_RE = re.compile(
 SINGLE_DATE_RE = re.compile(r"\bbis\s+(\d{1,2}\.\d{1,2}\.(?:\d{2,4})?)", re.IGNORECASE)
 FROM_PRICE_RE = re.compile(r"\bab\s*(\d+[.,]\d{2})\s*€?", re.IGNORECASE)
 UVP_RE = re.compile(r"\b(?:uvp|statt|normalpreis|einzelpreis)\s*[:=\-]?\s*(\d+[.,]\d{2})\s*€?", re.IGNORECASE)
-LITER_PRICE_RE = re.compile(
-    r"(?:1\s*l(?:iter)?\s*[:=]\s*(\d+[.,]\d{2})|(\d+[.,]\d{2})\s*€?\s*/\s*l(?:iter)?)",
-    re.IGNORECASE,
-)
 
 APP_NAME_PART = (
     r"(?:penny[\s\-]*|lidl[\s\-]*|netto[\s\-]*|edeka[\s\-]*|"
@@ -107,7 +109,7 @@ NOTE_RE = re.compile(
     re.IGNORECASE,
 )
 
-VISION_PROMPT = """Analysiere dieses deutsche Supermarkt-Prospektbild für Monster Energy Drink Angebote.
+VISION_PROMPT = """Analysiere dieses deutsche Supermarkt-Prospektbild für Monster Energy Drink Angebote sehr genau.
 Gib ausschließlich ein gültiges JSON-Array zurück (kein Markdown, keine Erklärungen).
 Wenn kein Monster Energy Angebot zu sehen ist, gib [] zurück.
 
@@ -125,17 +127,20 @@ Für jedes Monster Energy Angebot nutze exakt dieses JSON-Format:
   "app_discount_pct": 44,
   "no_app_discount_pct": 37,
   "tiers": [
-    {"min_qty": 2, "price": 0.99, "liter_price": 1.98, "discount_pct": 37, "savings": null}
+    {"min_qty": 2, "price": 0.99, "liter_price": 1.98, "discount_pct": 37, "savings": null},
+    {"min_qty": 4, "price": 0.88, "liter_price": 1.76, "discount_pct": 44, "savings": 2.84},
+    {"min_qty": 6, "price": 0.77, "liter_price": 1.54, "discount_pct": 51, "savings": 4.92}
   ],
   "note": "Fußnote falls vorhanden (z.B. Ab 6 Dosen bleibt der Einzelpreis gleich.) oder null",
   "valid_until": "DD.MM.YYYY falls sichtbar, sonst null"
 }
 
-Regeln:
-- Hochgestellte Fußnotenziffern direkt am Preis weglassen (0.77³ -> 0.77, 0.88² -> 0.88).
-- Strikt unterscheiden zwischen Preis MIT App (app_price), Preis OHNE App (price_no_app) und Staffelpreisen (tiers).
-- Bei Staffelpreisen (z.B. ab 2 / ab 4 / ab 6 Dosen) den Einzelpreis in single_price und price_no_app eintragen.
-- Nicht sichtbare Felder auf null setzen, niemals raten."""
+Wichtige Regeln:
+- Hochgestellte Fußnotenziffern direkt am Preis weglassen (z.B. 0.77³ -> 0.77, 0.88² -> 0.88).
+- Lies auch kleinen Fließtext im Bild aufmerksam aus (z.B. Einzelpreis, Pfand, Grundpreis, "mit App", "ohne App", "Nur mit App", "ab 2/4/6 Dosen", Ersparnis-Kästchen wie "2.84 SPAREN" oder "4.92 SPAREN").
+- Gibt es einen App-Preis UND einen regulären Angebotspreis ohne App (z.B. "0.99" und "Nur mit App 0.88"), trage 0.88 in app_price, 0.99 in price_no_app und single_price sowie die jeweiligen Rabattprozente als positive ganze Zahlen ein; tiers bleibt [].
+- Gibt es eine Preisstaffelung (z.B. ab 2 / ab 4 / ab 6 Dosen), trage alle Staffeln in tiers ein und den Einzelpreis (falls sichtbar) in single_price und price_no_app; app_price und app_name bleiben null (außer eine Staffel gilt ausdrücklich nur mit App).
+- Nicht sichtbare Felder auf null setzen, niemals erfinden. Zahlen immer als JSON-Zahl mit Punkt (z.B. 0.88) ausgeben."""
 
 
 def today_berlin() -> date:
@@ -153,6 +158,39 @@ def to_float(value: str) -> float:
     return float(value.replace(",", "."))
 
 
+def safe_float(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    s = str(value).strip()
+    if not s or s.lower() == "null":
+        return None
+    m = re.search(r"(\d+[.,]\d+|\d+)", s)
+    return float(m.group(1).replace(",", ".")) if m else None
+
+
+def safe_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return abs(value)
+    if isinstance(value, float):
+        return abs(int(round(value)))
+    s = str(value).strip()
+    if not s or s.lower() == "null":
+        return None
+    m = re.search(r"(\d+)", s)
+    return int(m.group(1)) if m else None
+
+
+def clean_str(value):
+    if value is None:
+        return None
+    s = str(value).strip()
+    return None if not s or s.lower() == "null" else s
+
+
 def normalize_text(text: str) -> str:
     t = text.replace("\xa0", " ").replace("\u202f", " ").replace("−", "-")
     t = re.sub(r"(\d+[.,]\d{2})[¹²³⁴⁵⁶⁷⁸⁹⁰\*]+", r"\1", t)
@@ -163,7 +201,6 @@ def matched_stores(text: str) -> list:
     low = (text or "").lower()
     found = []
     for s in STORES:
-        # "Netto Marken-Discount" und "Netto" zusammenzählen, nicht doppelt werten
         if s.lower() in low:
             canon = STORE_CANONICAL.get(s.lower(), s)
             if canon not in found:
@@ -196,7 +233,6 @@ def is_expired(valid_until_str, today: date) -> bool:
 
 
 def parse_date_range(text: str, today: date = None):
-    """Erkennt Bereiche wie 'Mo. 28.12. - Sa. 2.1.2027' inkl. Jahreswechsel."""
     today = today or today_berlin()
     m = DATE_RANGE_RE.search(text or "")
     if not m:
@@ -251,30 +287,45 @@ def pick_best_image(tag, base_url: str):
         return None
     candidates = []
 
-    for attr in ("data-src", "data-lazy-src", "data-original", "src"):
-        val = (tag.get(attr) or "").strip()
-        if val and not val.startswith("data:"):
-            candidates.append((1000, val))
-
+    # srcset zuerst mit echter Breiten-Gewichtung auswerten (auch bei Kommas in CDN-URLs)
     for attr in ("data-srcset", "srcset"):
         raw = (tag.get(attr) or "").strip()
         if not raw:
             continue
-        for url_tok, w_tok in re.findall(r"(https?://\S+|//\S+|/\S+)(?:\s+(\d+)w|\s+[\d.]+x)?", raw):
-            url_tok = url_tok.rstrip(",")
-            if not url_tok.startswith("data:"):
-                candidates.append((int(w_tok) if w_tok else 500, url_tok))
+        pairs = re.findall(r"(\S+)\s+(\d+w|[\d.]+x)(?=\s*,|\s*$)", raw, flags=re.I)
+        if pairs:
+            for url_tok, desc in pairs:
+                url_tok = url_tok.strip(",")
+                if not url_tok or url_tok.startswith("data:"):
+                    continue
+                d_low = desc.lower()
+                if d_low.endswith("w"):
+                    score = int(d_low[:-1])
+                else:
+                    score = int(float(d_low[:-1]) * 400)
+                candidates.append((score, url_tok))
+        else:
+            url_tok = raw.strip().split()[0].strip(",")
+            if url_tok and not url_tok.startswith("data:"):
+                candidates.append((450, url_tok))
+
+    for attr in ("data-src", "data-lazy-src", "data-original", "src"):
+        val = (tag.get(attr) or "").strip()
+        if val and not val.startswith("data:"):
+            score = 400 if attr == "src" else 500
+            candidates.append((score, val))
 
     if not candidates:
         return None
 
-    bad_words = ("logo", "icon", "placeholder", "pixel", "sprite", "favicon", "avatar")
+    bad_words = ("logo", "icon", "placeholder", "pixel", "sprite", "favicon", "avatar", "badge", "blank", "spinner")
     normalized = []
     for score, raw_url in candidates:
         full_url = urljoin(base_url, raw_url)
-        if not full_url.startswith(("http://", "https://")):
+        low_url = full_url.lower()
+        if not full_url.startswith(("http://", "https://")) or low_url.endswith(".svg"):
             continue
-        penalty = -1000 if any(b in full_url.lower() for b in bad_words) else 0
+        penalty = -2000 if any(b in low_url for b in bad_words) else 0
         normalized.append((score + penalty, full_url))
 
     if not normalized:
@@ -284,28 +335,51 @@ def pick_best_image(tag, base_url: str):
 
 
 def finalize_deal(raw: dict) -> dict:
-    volume_l = raw.get("volume_l") or 0.5
-    uvp = raw.get("uvp")
-    single_price = raw.get("single_price")
+    volume_l = safe_float(raw.get("volume_l")) or 0.5
+    uvp = safe_float(raw.get("uvp"))
+    single_price = safe_float(raw.get("single_price"))
+    pfand = safe_float(raw.get("pfand"))
+    app_price = safe_float(raw.get("app_price"))
+    price_no_app = safe_float(raw.get("price_no_app"))
+    teaser_price = safe_float(raw.get("teaser_price"))
+    app_name = clean_str(raw.get("app_name"))
+
+    if app_price is not None:
+        app_price = round(app_price, 2)
+    if price_no_app is not None:
+        price_no_app = round(price_no_app, 2)
+    if single_price is not None:
+        single_price = round(single_price, 2)
+    if uvp is not None:
+        uvp = round(uvp, 2)
+    if pfand is not None:
+        pfand = round(pfand, 2)
+
+    if app_price is not None and price_no_app is not None and abs(price_no_app - app_price) < 0.005:
+        price_no_app = None
+
     ref_for_pct = uvp or single_price
 
     tier_map = {}
     for t in raw.get("tiers") or []:
-        qty = int(t["min_qty"])
-        price = round(float(t["price"]), 2)
-        if qty < 2 or not (0.39 <= price <= 1.99):
+        if not isinstance(t, dict):
+            continue
+        qty = safe_int(t.get("min_qty"))
+        price_val = safe_float(t.get("price"))
+        if not qty or qty < 2 or price_val is None:
+            continue
+        price = round(price_val, 2)
+        if not (0.39 <= price <= 1.99):
             continue
         existing = tier_map.get(qty)
         if existing is None or price < existing["price"]:
-            liter_price = t.get("liter_price")
-            if liter_price is None and volume_l:
-                liter_price = round(price / volume_l, 2)
-            disc = t.get("discount_pct")
+            liter_val = safe_float(t.get("liter_price"))
+            liter_price = round(liter_val, 2) if liter_val is not None else (round(price / volume_l, 2) if volume_l else None)
+            disc = safe_int(t.get("discount_pct"))
             if disc is None:
                 disc = calc_discount(ref_for_pct, price)
-            savings = t.get("savings")
-            if savings is None and ref_for_pct and ref_for_pct > price:
-                savings = round((ref_for_pct - price) * qty, 2)
+            sav_val = safe_float(t.get("savings"))
+            savings = round(sav_val, 2) if sav_val is not None else (round((ref_for_pct - price) * qty, 2) if ref_for_pct and ref_for_pct > price else None)
             tier_map[qty] = {
                 "min_qty": qty,
                 "price": price,
@@ -315,12 +389,10 @@ def finalize_deal(raw: dict) -> dict:
             }
     tiers = [tier_map[q] for q in sorted(tier_map)]
 
-    app_price = round(float(raw["app_price"]), 2) if raw.get("app_price") is not None else None
-    price_no_app = round(float(raw["price_no_app"]), 2) if raw.get("price_no_app") is not None else None
-    teaser_price = round(float(raw["teaser_price"]), 2) if raw.get("teaser_price") is not None else None
-
     if price_no_app is None and tiers and single_price is not None:
-        price_no_app = round(float(single_price), 2)
+        price_no_app = single_price
+    if single_price is None and tiers and price_no_app is not None:
+        single_price = price_no_app
 
     app_only = bool(app_price is not None and price_no_app is None and not tiers)
 
@@ -340,8 +412,7 @@ def finalize_deal(raw: dict) -> dict:
         single_can_best = min((c[0] for c in single_candidates), default=None)
         single_can_no_app = price_no_app
     elif teaser_price is not None:
-        # MeinProspekt-HTML-Fallback: nur "ab X,XX €" bekannt, Rest steht im Detailbild
-        best_price = teaser_price
+        best_price = round(teaser_price, 2)
         best_min_qty = 1
         best_req_app = False
         best_is_from = bool(raw.get("price_is_from", True))
@@ -350,24 +421,24 @@ def finalize_deal(raw: dict) -> dict:
     else:
         return None
 
-    app_disc = raw.get("app_discount_pct")
+    app_disc = safe_int(raw.get("app_discount_pct"))
     if app_disc is None and app_price is not None:
         app_disc = calc_discount(ref_for_pct, app_price)
 
-    no_app_disc = raw.get("no_app_discount_pct")
+    no_app_disc = safe_int(raw.get("no_app_discount_pct"))
     if no_app_disc is None and price_no_app is not None:
         no_app_disc = calc_discount(ref_for_pct, price_no_app)
 
     return {
         "store": raw["store"],
-        "product": raw.get("product") or "Monster Energy 0,5 l",
+        "product": clean_str(raw.get("product")) or "Monster Energy 0,5 l",
         "volume_l": volume_l,
-        "pfand": raw.get("pfand"),
-        "uvp": round(float(uvp), 2) if uvp is not None else None,
-        "single_price": round(float(single_price), 2) if single_price is not None else None,
+        "pfand": pfand,
+        "uvp": uvp,
+        "single_price": single_price,
         "price_no_app": price_no_app,
         "app_only": app_only,
-        "app_name": raw.get("app_name") if app_price is not None else None,
+        "app_name": app_name if app_price is not None else None,
         "app_price": app_price,
         "app_discount_pct": app_disc,
         "no_app_discount_pct": no_app_disc,
@@ -378,17 +449,57 @@ def finalize_deal(raw: dict) -> dict:
         "best_price_is_from": best_is_from,
         "single_can_best_price": single_can_best,
         "single_can_no_app_price": single_can_no_app,
-        "note": raw.get("note"),
-        "valid_from": raw.get("valid_from"),
-        "valid_until": raw.get("valid_until"),
-        "image_url": raw.get("image_url"),
-        "source": raw.get("source") or "Web",
-        "url": raw.get("url"),
+        "note": clean_str(raw.get("note")),
+        "valid_from": clean_str(raw.get("valid_from")),
+        "valid_until": clean_str(raw.get("valid_until")),
+        "image_url": clean_str(raw.get("image_url")),
+        "source": clean_str(raw.get("source")) or "Web",
+        "url": clean_str(raw.get("url")),
     }
 
 
+def extract_gemini_text(body: dict) -> str:
+    candidates = body.get("candidates") or []
+    if not candidates:
+        raise ValueError(f"Keine candidates in API-Antwort: {str(body)[:300]}")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    text_parts = [
+        p["text"] for p in parts
+        if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip() and not p.get("thought")
+    ]
+    if not text_parts:
+        text_parts = [
+            p["text"] for p in parts
+            if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
+        ]
+    if not text_parts:
+        raise ValueError(f"Kein Text-Teil in API-Antwort: {str(candidates[0])[:300]}")
+    return "\n".join(text_parts).strip()
+
+
+def parse_gemini_json(raw_text: str) -> list:
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.I).strip()
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        arr_match = re.search(r"\[.*\]", cleaned, flags=re.S)
+        obj_match = re.search(r"\{.*\}", cleaned, flags=re.S)
+        snippet = arr_match.group(0) if arr_match else (obj_match.group(0) if obj_match else None)
+        if not snippet:
+            raise
+        data = json.loads(snippet)
+
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        for key in ("deals", "angebote", "offers", "items", "results"):
+            if isinstance(data.get(key), list):
+                return [item for item in data[key] if isinstance(item, dict)]
+        return [data]
+    return []
+
+
 def extract_meinprospekt_validity(soup: BeautifulSoup, today: date) -> dict:
-    """Liest aus der oberen Prospekt-Übersicht die Gültigkeitszeiträume je Markt."""
     validity = {}
     for el in soup.select("a, article, li, div"):
         text = normalize_text(el.get_text(" ", strip=True))
@@ -408,7 +519,6 @@ def extract_meinprospekt_validity(soup: BeautifulSoup, today: date) -> dict:
 
 
 def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict) -> list:
-    """Fallback falls meinprospekt.de Angebotsdaten als JSON im HTML-Script einbettet."""
     found = []
     seen = set()
 
@@ -450,15 +560,9 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
                 price_val = None
                 offers = node.get("offers")
                 if isinstance(offers, dict) and offers.get("price") is not None:
-                    try:
-                        price_val = float(str(offers["price"]).replace(",", "."))
-                    except ValueError:
-                        pass
+                    price_val = safe_float(offers["price"])
                 elif node.get("price") is not None:
-                    try:
-                        price_val = float(str(node["price"]).replace(",", "."))
-                    except ValueError:
-                        pass
+                    price_val = safe_float(node["price"])
 
                 if store and price_val and 0.39 <= price_val <= 1.79 and (store, img_url) not in seen:
                     seen.add((store, img_url))
@@ -483,7 +587,6 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
 
 
 def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map: dict) -> list:
-    """Liest die Angebotskarten inkl. Detailbildern unter 'Angebote diese Woche'."""
     heading = None
     for tag in soup.find_all(["h1", "h2", "h3", "h4", "p", "div"]):
         txt = normalize_text(tag.get_text(" ", strip=True))
@@ -521,10 +624,8 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         if not img_url:
             continue
 
-        store = stores[0]
-        raw_cards.append((store, img_url, len(text), el, text))
+        raw_cards.append((stores[0], img_url, len(text), el, text))
 
-    # Innersten (kürzesten) Block pro (Markt, Bild-URL) behalten
     best_per_key = {}
     for store, img_url, tlen, el, text in raw_cards:
         key = (store, img_url)
@@ -533,7 +634,6 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
 
     cards = []
     for (store, img_url), (_, el, text) in best_per_key.items():
-        # Literpreis entfernen, damit er nicht als Dosenpreis gezählt wird
         no_liter = re.sub(r"\(\s*1\s*l(?:iter)?\s*[:=]\s*\d+[.,]\d{2}\s*\)", " ", text, flags=re.I)
         no_liter = re.sub(r"\(\s*\d+[.,]\d{2}\s*€?\s*/\s*l(?:iter)?\s*\)", " ", no_liter, flags=re.I)
         no_liter = re.sub(r"\b\d+[.,]\d{2}\s*€?\s*(?:je|pro|/)\s*l(?:iter)?\b", " ", no_liter, flags=re.I)
@@ -578,23 +678,30 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
     return cards
 
 
-def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid_until):
+def get_vision_config():
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    model = os.environ.get("GEMINI_MODEL", "").strip()
+    model = os.environ.get("GEMINI_MODEL", "").strip().removeprefix("models/").strip()
+    return api_key, model
+
+
+def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid_until):
+    api_key, model = get_vision_config()
     if not api_key or not model:
         return None
 
     try:
-        img_headers = dict(HEADERS)
-        img_headers["Referer"] = MEINPROSPEKT_URL
-        img_resp = requests.get(image_url, headers=img_headers, timeout=20)
+        print(f"    Lade Detailbild: {image_url}")
+        img_resp = requests.get(image_url, headers=IMAGE_HEADERS, timeout=25)
+        mime = (img_resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        print(f"    Bild-Antwort: HTTP {img_resp.status_code} | Content-Type={mime or '-'} | {len(img_resp.content)} Bytes")
         img_resp.raise_for_status()
+
         raw_bytes = img_resp.content
         if len(raw_bytes) < 2000 or len(raw_bytes) > 10 * 1024 * 1024:
-            print(f" -> Bild übersprungen (ungewöhnliche Größe: {len(raw_bytes)} Bytes)")
+            msg = f"Bild für {store_hint} übersprungen (ungewöhnliche Größe: {len(raw_bytes)} Bytes)"
+            print(f"::warning::{msg}")
             return None
 
-        mime = (img_resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if not mime.startswith("image/"):
             mime = mimetypes.guess_type(image_url)[0] or "image/jpeg"
 
@@ -607,38 +714,59 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
                     {"inline_data": {"mime_type": mime, "data": b64}},
                 ]
             }],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0},
+            "generationConfig": {"responseMimeType": "application/json"},
         }
+        print(f"    Sende an Gemini-Modell '{model}'...")
         resp = requests.post(
             endpoint,
             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
             json=payload,
-            timeout=45,
+            timeout=90,
         )
-        resp.raise_for_status()
-        body = resp.json()
-        raw_json = body["candidates"][0]["content"]["parts"][0]["text"].strip()
-        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.I)
-        items = json.loads(raw_json)
-        if isinstance(items, dict):
-            items = [items]
+        if resp.status_code != 200:
+            err_preview = " ".join(resp.text.split())[:500]
+            print(f"    API-Fehler {resp.status_code}: {err_preview}")
+            print(f"::warning::Vision-Analyse fehlgeschlagen ({store_hint}): HTTP {resp.status_code}")
+            return None
+
+        raw_text = extract_gemini_text(resp.json())
+        try:
+            items = parse_gemini_json(raw_text)
+        except Exception as je:
+            print(f"    JSON-Parsing fehlgeschlagen ({je}). Roh-Antwort: {raw_text[:400]}")
+            print(f"::warning::Vision-JSON ungültig ({store_hint}): {je}")
+            return None
+
         if not items:
+            print(f"    Vision hat kein Monster-Angebot im Bild erkannt. Roh-Antwort: {raw_text[:300]}")
+            print(f"::warning::Vision hat kein Angebot erkannt ({store_hint})")
             return None
 
         item = items[0]
         item["store"] = store_hint or canonical_store(item.get("store"))
         item["valid_from"] = valid_from
-        item["valid_until"] = valid_until or item.get("valid_until")
+        item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
         item["image_url"] = image_url
         item["source"] = "MeinProspekt (Vision)"
+        print(
+            f"    Vision-Erfolg ({item['store']}): "
+            f"tiers={len(item.get('tiers') or [])} | "
+            f"app={item.get('app_price')} ({item.get('app_name')}) | "
+            f"ohne_app={item.get('price_no_app')} | uvp={item.get('uvp')}"
+        )
         return item
     except Exception as e:
-        print(f" -> Vision-Analyse fehlgeschlagen ({store_hint}): {e}")
+        print(f"    Vision-Analyse fehlgeschlagen ({store_hint}): {e}")
+        print(f"::warning::Vision-Analyse fehlgeschlagen ({store_hint}): {e}")
         return None
 
 
 def scrape_meinprospekt(today: date, vision_cache: dict):
+    api_key, model = get_vision_config()
+    key_status = f"gesetzt ({len(api_key)} Zeichen)" if api_key else "FEHLT"
+    print(f"Secrets-Check: GEMINI_API_KEY={key_status} | GEMINI_MODEL='{model or 'FEHLT'}'")
     print(f"Prüfe Hauptquelle: {MEINPROSPEKT_URL}")
+
     try:
         resp = requests.get(MEINPROSPEKT_URL, headers=HEADERS, timeout=20, allow_redirects=True)
         print(f"Status: {resp.status_code} | Länge: {len(resp.content)} Bytes | Ziel: {resp.url}")
@@ -663,7 +791,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
             cards = parse_json_ld_or_next(soup, resp.url, validity_map)
         print(f"Gefundene MeinProspekt-Detailkarten: {len(cards)}")
 
-        has_vision = bool(os.environ.get("GEMINI_API_KEY", "").strip() and os.environ.get("GEMINI_MODEL", "").strip())
+        has_vision = bool(api_key and model)
         results = []
         for card in cards:
             img_url = card.get("image_url")
@@ -676,7 +804,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
                 cached["valid_until"] = card.get("valid_until") or cached.get("valid_until")
                 cached["url"] = card.get("url") or MEINPROSPEKT_URL
                 cached["_priority"] = 4
-                print(f"    (Vision-Ergebnis aus Cache wiederverwendet)")
+                print("    (Vollständiges Vision-Ergebnis aus Cache wiederverwendet)")
                 results.append(cached)
                 continue
 
@@ -694,7 +822,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
             results.append(card)
 
         if not has_vision and cards:
-            print("Hinweis: GEMINI_API_KEY / GEMINI_MODEL nicht gesetzt -> App zeigt Detailbilder direkt an.")
+            print("::warning::GEMINI_API_KEY oder GEMINI_MODEL fehlt -> nur Detailbilder ohne Staffel-/App-Auswertung gespeichert.")
         return results
     except Exception as e:
         print(f"Fehler bei MeinProspekt: {e}")
@@ -841,11 +969,11 @@ def load_active_cached(today: date):
             old = json.load(f)
         for d in old.get("deals", []):
             v_until = d.get("valid_until")
-            # Nur Einträge mit gültigem Enddatum in Gegenwart/Zukunft behalten
             if not v_until or is_expired(v_until, today):
                 continue
             src = d.get("source") or ""
-            if src == "MeinProspekt (Vision)" and d.get("image_url"):
+            has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
+            if src == "MeinProspekt (Vision)" and d.get("image_url") and has_rich_data:
                 vision_cache[d["image_url"]] = d
             elif "Prospekt (Screenshot)" in src:
                 screenshot_cache[(d["store"], v_until)] = d
@@ -861,7 +989,6 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
             continue
         by_store.setdefault(item["store"], []).append(item)
 
-    # Noch gültige Screenshot-Einträge ergänzen (werden nach valid_until automatisch entfernt)
     for (store, v_until), s_deal in screenshot_cache.items():
         if is_expired(v_until, today):
             continue
@@ -870,7 +997,6 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
             continue
         s_copy = dict(s_deal)
         s_copy["_priority"] = 3
-        # Falls MeinProspekt ein aktuelles Detailbild für dieselbe Woche gefunden hat, mit verknüpfen
         mp_match = next((i for i in existing if i.get("image_url")), None)
         if mp_match:
             s_copy["image_url"] = mp_match["image_url"]
@@ -888,8 +1014,7 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
             ),
             reverse=True,
         )
-        best = items[0]
-        fin = finalize_deal(best)
+        fin = finalize_deal(items[0])
         if fin:
             final.append(fin)
 
@@ -902,8 +1027,19 @@ def run_self_test():
     print("=== SELBSTTEST (Stand 29.12.2026) ===")
     for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
         print(s, "->", parse_date_range(s, today=today))
-    print("Abgelaufen (27.12.2026)?", is_expired("27.12.2026", today))
-    print("Abgelaufen (02.01.2027)?", is_expired("02.01.2027", today))
+    fake_thinking_body = {
+        "candidates": [{
+            "content": {
+                "parts": [
+                    {"thought": True, "text": "Prüfe Preise im Bild..."},
+                    {"text": '[{"store":"Penny","app_price":"0,88","price_no_app":"0,99"}]'},
+                ]
+            }
+        }]
+    }
+    parsed = parse_gemini_json(extract_gemini_text(fake_thinking_body))
+    print("Thinking-JSON-Test:", parsed)
+    print("Finalize-Test:", finalize_deal(parsed[0]))
 
 
 def fetch_deals():
@@ -928,8 +1064,8 @@ def fetch_deals():
     for d in final_deals:
         print(
             f" -> {d['store']}: ab {d['best_price']:.2f} € | "
-            f"bis {d.get('valid_until') or '-'} | Quelle: {d['source']} | "
-            f"Bild: {'ja' if d.get('image_url') else 'nein'}"
+            f"Staffeln={len(d['tiers'])} | App={d['app_price']} | OhneApp={d['price_no_app']} | "
+            f"bis {d.get('valid_until') or '-'} | Quelle: {d['source']}"
         )
 
 
