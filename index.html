@@ -165,6 +165,48 @@
     .store-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
     .store { font-weight: 800; font-size: 1.08rem; }
 
+    .store-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      flex-shrink: 0;
+      position: relative;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: var(--logo-bg, #2a2a2a);
+      color: var(--logo-fg, #f3f3f3);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+    .store-logo.has-img {
+      background: #fff;
+    }
+    .store-logo-img {
+      position: absolute;
+      inset: 2px;
+      width: calc(100% - 4px);
+      height: calc(100% - 4px);
+      object-fit: contain;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+    .store-logo.has-img .store-logo-img {
+      opacity: 1;
+    }
+    .store-logo.has-img .store-logo-fallback {
+      opacity: 0;
+    }
+    .store-logo-fallback {
+      font-size: 0.68rem;
+      font-weight: 900;
+      letter-spacing: -0.3px;
+      line-height: 1;
+      text-transform: uppercase;
+      user-select: none;
+    }
+
     .badge {
       display: inline-block;
       font-size: 0.66rem;
@@ -391,6 +433,98 @@
       'https://overpass-api.de/api/interpreter',
       'https://overpass.kumi.systems/api/interpreter',
     ];
+
+    // Händler-Logos (Domain -> echtes Favicon via Google-Dienst, sonst farbiges Monogramm)
+    // Optional kann pro Eintrag auch eine direkte `logoUrl` angegeben werden.
+    const STORE_LOGOS = {
+      'netto marken-discount': { domain: 'netto-online.de', bg: '#ffe000', fg: '#e30613', abbr: 'N' },
+      'netto mit dem scottie': { domain: 'netto.de', bg: '#ffe000', fg: '#111111', abbr: 'NS' },
+      'netto': { domain: 'netto-online.de', bg: '#ffe000', fg: '#e30613', abbr: 'N' },
+      'budni': { domain: 'budni.de', bg: '#009ee0', fg: '#ffffff', abbr: 'B' },
+      'penny': { domain: 'penny.de', bg: '#cd1719', fg: '#ffffff', abbr: 'P' },
+      'v-markt': { domain: 'v-markt.de', bg: '#e30613', fg: '#ffffff', abbr: 'V' },
+      'rewe': { domain: 'rewe.de', bg: '#cc071e', fg: '#ffffff', abbr: 'R' },
+      'nahkauf': { domain: 'nahkauf.de', bg: '#e30613', fg: '#ffffff', abbr: 'NK' },
+      'edeka': { domain: 'edeka.de', bg: '#005aa9', fg: '#ffe600', abbr: 'E' },
+      'e-center': { domain: 'edeka.de', bg: '#005aa9', fg: '#ffe600', abbr: 'EC' },
+      'marktkauf': { domain: 'marktkauf.de', bg: '#e30613', fg: '#ffffff', abbr: 'MK' },
+      'np-markt': { domain: null, bg: '#e30613', fg: '#ffe600', abbr: 'NP' },
+      'np': { domain: null, bg: '#e30613', fg: '#ffe600', abbr: 'NP' },
+      'diska': { domain: 'diska.de', bg: '#e30613', fg: '#ffe600', abbr: 'DI' },
+      'nah & gut': { domain: null, bg: '#00843d', fg: '#ffffff', abbr: 'NG' },
+      'lidl': { domain: 'lidl.de', bg: '#0050aa', fg: '#fff000', abbr: 'L' },
+      'aldi nord': { domain: 'aldi-nord.de', bg: '#00005f', fg: '#ffffff', abbr: 'AN' },
+      'aldi süd': { domain: 'aldi-sued.de', bg: '#00205b', fg: '#f39200', abbr: 'AS' },
+      'aldi': { domain: 'aldi-nord.de', bg: '#00005f', fg: '#ffffff', abbr: 'A' },
+      'kaufland': { domain: 'kaufland.de', bg: '#e10915', fg: '#ffffff', abbr: 'K' },
+      'globus': { domain: 'globus.de', bg: '#f36f21', fg: '#ffffff', abbr: 'G' },
+      'norma': { domain: 'norma-online.de', bg: '#e30613', fg: '#ffe600', abbr: 'NO' },
+      'tegut': { domain: 'tegut.com', bg: '#f07d00', fg: '#ffffff', abbr: 't' },
+      'hit': { domain: 'hit.de', bg: '#e30613', fg: '#ffffff', abbr: 'HI' },
+      'combi': { domain: 'combi.de', bg: '#e30613', fg: '#ffffff', abbr: 'C' },
+      'famila': { domain: 'famila-nordost.de', bg: '#e30613', fg: '#ffffff', abbr: 'F' },
+      'wasgau': { domain: 'wasgau.de', bg: '#00843d', fg: '#ffffff', abbr: 'W' },
+      'k+k': { domain: 'klaas-und-kock.de', bg: '#e30613', fg: '#ffffff', abbr: 'K+' },
+      'rossmann': { domain: 'rossmann.de', bg: '#c60c30', fg: '#ffffff', abbr: 'RO' },
+      'müller': { domain: 'mueller.de', bg: '#f36f21', fg: '#111111', abbr: 'M' },
+      'dm': { domain: 'dm.de', bg: '#005ca9', fg: '#ffffff', abbr: 'dm' },
+      'getränkeland': { domain: 'getraenkeland.com', bg: '#006837', fg: '#ffffff', abbr: 'GL' },
+      'getränkewelt': { domain: 'getraenkewelt.de', bg: '#004b93', fg: '#ffffff', abbr: 'GW' },
+      'getränke hoffmann': { domain: 'getraenke-hoffmann.de', bg: '#e30613', fg: '#ffffff', abbr: 'GH' },
+      'trinkgut': { domain: 'trinkgut.de', bg: '#009ee3', fg: '#ffe600', abbr: 'TG' },
+      'dursty': { domain: 'dursty.de', bg: '#e30613', fg: '#ffffff', abbr: 'DU' },
+      'fristo': { domain: 'fristo.de', bg: '#005ca9', fg: '#ffe600', abbr: 'FR' },
+      'orterer': { domain: 'orterer.de', bg: '#e30613', fg: '#ffffff', abbr: 'OR' },
+      'sagasser': { domain: 'sagasser.de', bg: '#004a99', fg: '#ffffff', abbr: 'SA' },
+      'trink & spare': { domain: 'trink-und-spare.de', bg: '#004b93', fg: '#ffe600', abbr: 'T&' },
+      'finkbeiner': { domain: 'finkbeiner.de', bg: '#e30613', fg: '#ffffff', abbr: 'FB' },
+      "hol'ab!": { domain: 'holab.de', bg: '#e30613', fg: '#ffe600', abbr: 'HA' },
+      'didi durstig': { domain: null, bg: '#d9261c', fg: '#ffe600', abbr: 'DD' },
+      'getränke ahlers': { domain: null, bg: '#005aa9', fg: '#ffffff', abbr: 'GA' },
+      'getränke essmann': { domain: null, bg: '#005aa9', fg: '#ffffff', abbr: 'GE' },
+      'getränke quelle': { domain: null, bg: '#0077b6', fg: '#ffffff', abbr: 'GQ' },
+      'getränkequelle': { domain: null, bg: '#0077b6', fg: '#ffffff', abbr: 'GQ' },
+      'getränke star': { domain: null, bg: '#005aa9', fg: '#ffe600', abbr: 'GS' },
+      'getränke göbel': { domain: null, bg: '#005aa9', fg: '#ffffff', abbr: 'GG' },
+      'getränke pfeifer': { domain: null, bg: '#005aa9', fg: '#ffffff', abbr: 'GP' },
+      'logo getränke': { domain: null, bg: '#e30613', fg: '#ffffff', abbr: 'LG' },
+      'logo': { domain: null, bg: '#e30613', fg: '#ffffff', abbr: 'LG' },
+      'getränkearena': { domain: null, bg: '#004b93', fg: '#ffffff', abbr: 'GA' },
+      'getränke-partner': { domain: null, bg: '#004b93', fg: '#ffffff', abbr: 'GP' },
+      'getränke-center': { domain: null, bg: '#004b93', fg: '#ffffff', abbr: 'GC' },
+      'bilgro': { domain: null, bg: '#006837', fg: '#ffffff', abbr: 'BI' },
+      'gefako': { domain: null, bg: '#004b93', fg: '#ffe600', abbr: 'GF' },
+      'feneberg': { domain: 'feneberg.de', bg: '#008a40', fg: '#ffffff', abbr: 'FE' },
+      'simmel': { domain: 'simmel.de', bg: '#e30613', fg: '#ffffff', abbr: 'SI' },
+      'konsum': { domain: 'konsum-leipzig.de', bg: '#e30613', fg: '#ffffff', abbr: 'KO' },
+      'mix markt': { domain: 'mixmarkt.eu', bg: '#e30613', fg: '#ffffff', abbr: 'MM' },
+      'aktiv & irma': { domain: null, bg: '#e30613', fg: '#ffffff', abbr: 'AI' },
+      'markant': { domain: null, bg: '#005aa9', fg: '#ffffff', abbr: 'MA' },
+      'jibi': { domain: null, bg: '#e30613', fg: '#ffe600', abbr: 'JI' },
+      'inkoop': { domain: null, bg: '#005aa9', fg: '#ffffff', abbr: 'IN' },
+      'multi': { domain: null, bg: '#e30613', fg: '#ffffff', abbr: 'MU' },
+      'citti': { domain: null, bg: '#004b93', fg: '#ffffff', abbr: 'CI' },
+      'cap-markt': { domain: null, bg: '#00843d', fg: '#ffffff', abbr: 'CA' },
+      'tante enso': { domain: null, bg: '#2b6b4f', fg: '#ffffff', abbr: 'TE' },
+      'scheck-in': { domain: null, bg: '#e30613', fg: '#ffffff', abbr: 'SC' },
+      'akzenta': { domain: null, bg: '#e30613', fg: '#ffffff', abbr: 'AK' },
+      'dornseifer': { domain: null, bg: '#00843d', fg: '#ffffff', abbr: 'DO' },
+      'nah & frisch': { domain: null, bg: '#00843d', fg: '#ffffff', abbr: 'NF' },
+      'denns': { domain: null, bg: '#4e8d2e', fg: '#ffffff', abbr: 'DB' },
+      'alnatura': { domain: 'alnatura.de', bg: '#e66b1f', fg: '#ffffff', abbr: 'AL' },
+      'bio company': { domain: 'biocompany.de', bg: '#5ca937', fg: '#ffffff', abbr: 'BC' },
+      'mein real': { domain: null, bg: '#004b93', fg: '#ffffff', abbr: 'MR' },
+      'metro': { domain: 'metro.de', bg: '#003d7c', fg: '#ffe600', abbr: 'ME' },
+      'selgros': { domain: 'selgros.de', bg: '#d51317', fg: '#ffffff', abbr: 'SG' },
+      'action': { domain: 'action.com', bg: '#0033a0', fg: '#ffffff', abbr: 'AC' },
+      'tedi': { domain: 'tedi.com', bg: '#004f9f', fg: '#ffe600', abbr: 'TE' },
+      'woolworth': { domain: 'woolworth.de', bg: '#e30613', fg: '#ffffff', abbr: 'WW' },
+      'mäc-geiz': { domain: 'mac-geiz.de', bg: '#e30613', fg: '#ffe600', abbr: 'MG' },
+      'jawoll': { domain: 'jawoll.de', bg: '#e30613', fg: '#ffe600', abbr: 'JA' },
+      'thomas philipps': { domain: 'thomas-philipps.de', bg: '#005aa9', fg: '#ffe600', abbr: 'TP' },
+      'zimmermann': { domain: null, bg: '#e30613', fg: '#ffffff', abbr: 'ZI' },
+      'kodi': { domain: 'kodi.de', bg: '#e30613', fg: '#ffe600', abbr: 'KD' },
+    };
 
     const NETTO_MARKEN_RE = /marken[ -]?discount|netto-online\.de|\bedeka\b/i;
     const NETTO_SCOTTIE_RE = /salling|dansk|netto[\s\-]*aps|\baps\b|scottie|mit dem hund|netto[\s\-]*nord|schwarzer?\s*netto|\(schwarz\)|(?:^|\/\/|\.)netto\.de(?![\w\-])/i;
@@ -942,7 +1076,6 @@
       },
     };
 
-    // Spezifische Muster zuerst, damit z. B. "Netto mit dem Scottie" nie bei "Netto Marken-Discount" landet
     const STORE_ALIAS_PATTERNS = [
       [/scottie|mit dem hund|netto[\s\-]*aps|salling|dansk|d[äa]nischer?\s*netto|schwarzer?\s*netto|netto\s*\(\s*(?:nord|schwarz)\s*\)|netto[\s\-]*nord/i, 'netto mit dem scottie'],
       [/netto[\s\-]*marken|roter?\s*netto|netto\s*\(\s*rot\s*\)/i, 'netto marken-discount'],
@@ -1057,6 +1190,62 @@
         if (re.test(key)) return targetKey;
       }
       return key;
+    }
+
+    function makeStoreInitials(name) {
+      const words = String(name || '')
+        .replace(/[^a-zA-ZäöüÄÖÜß0-9+\s&]/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(w => w && w !== '&');
+      if (!words.length) return '?';
+      if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+      return (words[0][0] + words[1][0]).toUpperCase();
+    }
+
+    function hashStoreColor(name) {
+      let h = 0;
+      const s = String(name || '');
+      for (let i = 0; i < s.length; i++) {
+        h = (h * 31 + s.charCodeAt(i)) % 360;
+      }
+      return { bg: `hsl(${h}, 55%, 36%)`, fg: '#ffffff' };
+    }
+
+    function getStoreLogoMeta(storeName) {
+      const normKey = normalizeStoreKey(storeName);
+      let entry = STORE_LOGOS[normKey];
+      if (!entry) {
+        entry = STORE_LOGOS[resolveRuleKey(storeName)];
+      }
+      if (entry) {
+        return {
+          domain: entry.domain || null,
+          logoUrl: entry.logoUrl || null,
+          bg: entry.bg,
+          fg: entry.fg,
+          abbr: entry.abbr || makeStoreInitials(storeName),
+        };
+      }
+      const colors = hashStoreColor(storeName);
+      return {
+        domain: null,
+        logoUrl: null,
+        bg: colors.bg,
+        fg: colors.fg,
+        abbr: makeStoreInitials(storeName),
+      };
+    }
+
+    function storeLogoHtml(storeName) {
+      const meta = getStoreLogoMeta(storeName);
+      const src = meta.logoUrl || (meta.domain
+        ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(meta.domain)}&sz=64`
+        : '');
+      const imgTag = src
+        ? `<img class="store-logo-img" src="${escapeHtml(src)}" alt="" aria-hidden="true" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+        : '';
+      return `<span class="store-logo" style="--logo-bg:${escapeHtml(meta.bg)};--logo-fg:${escapeHtml(meta.fg)};" aria-hidden="true"><span class="store-logo-fallback">${escapeHtml(meta.abbr)}</span>${imgTag}</span>`;
     }
 
     function inferShopTypesForUnknown(storeName) {
@@ -1259,7 +1448,6 @@
           return filialenStores[key];
         }
       }
-      // Kanonische Alias-Auflösung (trennt z. B. Scottie strikt von Marken-Discount / Netto)
       const ruleTarget = resolveRuleKey(storeName);
       for (const key of Object.keys(filialenStores)) {
         if (resolveRuleKey(key) === ruleTarget) {
@@ -1686,7 +1874,6 @@
         return;
       }
 
-      // 1. Lokal aus filialen.json berechnen
       const { localFound, localCoords, missing, skipped } = computeLocalDistances(locationState.lat, locationState.lon, uniqueStores);
       if (skipped > 0) {
         console.warn(`${skipped} unplausible Koordinate(n) in filialen.json übersprungen.`);
@@ -1713,7 +1900,6 @@
         return;
       }
 
-      // 2. Fehlende Märkte über Live-Cache oder Live-API prüfen
       if (!forceRefresh) {
         const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, missing);
         if (cached) {
@@ -2189,6 +2375,7 @@
             <div class="card-top">
               <div class="store-block">
                 <div class="store-line">
+                  ${storeLogoHtml(d.store)}
                   <span class="store">${escapeHtml(d.store)}</span>
                   ${badges.join('')}
                 </div>
@@ -2210,6 +2397,23 @@
           </div>
         `;
       }).join('');
+
+      document.querySelectorAll('.store-logo-img').forEach(img => {
+        const box = img.closest('.store-logo');
+        if (!box) return;
+        const markOk = () => {
+          if (img.naturalWidth > 0) box.classList.add('has-img');
+        };
+        const markFail = () => {
+          box.classList.remove('has-img');
+        };
+        img.addEventListener('load', markOk);
+        img.addEventListener('error', markFail);
+        if (img.complete) {
+          if (img.naturalWidth > 0) markOk();
+          else markFail();
+        }
+      });
 
       document.querySelectorAll('.offer-toggle').forEach(details => {
         details.addEventListener('toggle', () => {
