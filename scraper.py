@@ -1310,4 +1310,326 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                 cached_copy = dict(cached)
                 cached_copy["valid_from"] = card.get("valid_from") or cached_copy.get("valid_from")
                 cached_copy["valid_until"] = v_until or cached_copy.get("valid_until")
-                cached_copy["url"] = card.get("url") or MEINPROSPEKT_
+                cached_copy["url"] = card.get("url") or MEINPROSPEKT_URL
+                cached_copy["_priority"] = 4
+                if cached_copy.get("image_url"):
+                    used_img_bases.add(strip_query(cached_copy["image_url"]))
+                print("    (Geprüftes Prospekt-Vision-Ergebnis aus Cache wiederverwendet)")
+                results.append(cached_copy)
+                continue
+
+            if has_vision:
+                if idx > 0:
+                    time.sleep(1)
+                vision_item, fallback_img = analyze_store_candidates(
+                    card, soup, other_folder_ids, other_img_bases, exhausted_models
+                )
+                if vision_item:
+                    vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
+                    vision_item["_priority"] = 4
+                    if vision_item.get("image_url"):
+                        used_img_bases.add(strip_query(vision_item["image_url"]))
+                    results.append(vision_item)
+                    continue
+                if fallback_img and not is_foreign_image(fallback_img, other_folder_ids, other_img_bases):
+                    card["image_url"] = fallback_img
+
+            if card.get("image_url"):
+                used_img_bases.add(strip_query(card["image_url"]))
+            card["_priority"] = 2
+            results.append(card)
+
+        if not has_vision and cards:
+            print("::warning::GEMINI_API_KEY oder GEMINI_MODEL fehlt -> nur Detailbilder ohne Staffel-/App-Auswertung gespeichert.")
+        return results
+    except Exception as e:
+        print(f"Fehler bei MeinProspekt: {e}")
+        return []
+
+
+def clean_units_and_dates(text: str) -> str:
+    t = strip_liter_prices(text)
+    t = re.sub(r"\b(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?:\d{2,4}\b)?", " ", t)
+    t = re.sub(r"\b(?:je\s*)?\d+[.,]\d+\s*(?:l|liter|ml)\b", " ", t, flags=re.I)
+    t = re.sub(r"\bzzgl\.?\s*\d+[.,]\d{2}\s*€?\s*(?:pfand)?", " ", t, flags=re.I)
+    t = re.sub(r"\b\d+[.,]\d{2}\s*€?\s*pfand\b", " ", t, flags=re.I)
+    return t
+
+
+def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = None):
+    today = today or today_berlin()
+    text = normalize_text(raw_text)
+    if not (10 <= len(text) <= 450):
+        return None
+    if "monster" not in text.lower() and (not url or "monster" not in url.lower()):
+        return None
+    store = store_hint or canonical_store(text)
+    if not store:
+        return None
+
+    v_from, v_until = parse_date_range(text, today=today)
+    if not v_until:
+        v_until = first_capture(SINGLE_DATE_RE, text)
+    if is_expired(v_until, today):
+        return None
+
+    no_units = clean_units_and_dates(text)
+    pfand_s = first_capture(PFAND_RE, text)
+    pfand = to_float(pfand_s) if pfand_s and 0.08 <= to_float(pfand_s) <= 0.50 else None
+    uvp_m = UVP_RE.search(text)
+    uvp = to_float(uvp_m.group(1)) if uvp_m else None
+    note_m = NOTE_RE.search(text)
+    note = note_m.group(1) if note_m else None
+
+    tiers = []
+    consumed = []
+    for m in TIER_AB_RE.finditer(no_units):
+        qty, price = int(m.group(1)), to_float(m.group(2))
+        if 2 <= qty <= 24 and 0.45 <= price <= 1.49:
+            before = no_units[max(0, m.start() - 30):m.start()]
+            after = no_units[m.end():min(len(no_units), m.end() + 25)]
+            sav = SAVINGS_BEFORE_RE.findall(before)
+            pct = DISCOUNT_PCT_RE.search(before[-15:]) or DISCOUNT_PCT_RE.search(after[:15])
+            tiers.append({
+                "min_qty": qty,
+                "price": price,
+                "liter_price": round(price * 2, 2),
+                "discount_pct": int(pct.group(1)) if pct else calc_discount(uvp, price),
+                "savings": to_float(sav[-1]) if sav else None,
+            })
+            consumed.append(m.span())
+
+    rem_chars = list(no_units)
+    for a, b in consumed:
+        for i in range(a, b):
+            rem_chars[i] = " "
+    rem_clean = re.sub(
+        r"\b(?:uvp|statt|normalpreis|einzelpreis)\s*[:=\-]?\s*\d+[.,]\d{2}\s*€?",
+        " ", "".join(rem_chars), flags=re.I,
+    )
+    rem_clean = re.sub(r"\d+[.,]\d{2}\s*€?\s*sparen\b|[-−]\s*\d+[.,]\d{2}\s*€", " ", rem_clean, flags=re.I)
+
+    has_app = bool(APP_KEYWORDS.search(text))
+    app_name_m = APP_NAME_RE.search(text)
+    app_name = app_name_m.group(1).strip() if app_name_m else ("Markt-App" if has_app else None)
+
+    exp_app = first_capture(MIT_APP_RE, rem_clean)
+    exp_no_app = first_capture(NO_APP_RE, rem_clean)
+    app_price = to_float(exp_app) if exp_app and 0.49 <= to_float(exp_app) <= 1.49 else None
+    price_no_app = to_float(exp_no_app) if exp_no_app and 0.49 <= to_float(exp_no_app) <= 1.69 else None
+
+    nums = sorted(set(to_float(x) for x in re.findall(r"(\d+[.,]\d{2})", rem_clean) if 0.49 <= to_float(x) <= 1.49))
+    if has_app:
+        if app_price is None and nums:
+            app_price = nums[0]
+        if price_no_app is None and app_price is not None:
+            others = [p for p in nums if app_price < p <= 1.45 and abs(p - 2 * app_price) > 0.03]
+            if others:
+                price_no_app = others[0]
+    elif price_no_app is None and not tiers and nums:
+        price_no_app = nums[0]
+
+    if not tiers and app_price is None and price_no_app is None:
+        return None
+
+    return {
+        "store": store,
+        "product": "Monster Energy 0,5 l",
+        "volume_l": 0.5,
+        "pfand": pfand,
+        "uvp": uvp,
+        "single_price": uvp if tiers else None,
+        "price_no_app": price_no_app,
+        "app_name": app_name,
+        "app_price": app_price,
+        "tiers": tiers,
+        "note": note,
+        "valid_from": v_from,
+        "valid_until": v_until,
+        "source": "Web-Fallback",
+        "url": url,
+        "_priority": 1,
+    }
+
+
+def scrape_fallback_urls(today: date, skip_stores: set) -> list:
+    found = []
+    for url in FALLBACK_URLS:
+        try:
+            print(f"Fallback-Quelle: {url}")
+            resp = requests.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
+            if resp.status_code != 200 or "fehler" in resp.url.lower():
+                continue
+            soup = BeautifulSoup(decode_html(resp), "html.parser")
+            for block in soup.select("article, tr, li, div[class*='angebot'], div[class*='offer'], div[class*='card']"):
+                text = block.get_text(" ", strip=True)
+                img = block.find("img", alt=True)
+                hint = canonical_store(text) or (canonical_store(img["alt"]) if img else None)
+                if not hint or hint in skip_stores:
+                    continue
+                item = parse_fallback_text(text, store_hint=hint, url=resp.url, today=today)
+                if item:
+                    found.append(item)
+        except Exception as e:
+            print(f"Fallback-Fehler ({url}): {e}")
+    return found
+
+
+def load_active_cached(today: date):
+    vision_cache = {}
+    vision_by_store = {}
+    screenshot_cache = {}
+    if not os.path.exists("angebote.json"):
+        return vision_cache, vision_by_store, screenshot_cache
+    try:
+        with open("angebote.json", "r", encoding="utf-8") as f:
+            old = json.load(f)
+        deals = old.get("deals", [])
+
+        # Bild-URLs, die auf mehr als einem Markt liegen, als fehlerhaft aussortieren
+        img_counts = {}
+        for d in deals:
+            b = strip_query(d.get("image_url") or "")
+            if b:
+                img_counts[b] = img_counts.get(b, 0) + 1
+        tainted_imgs = {b for b, cnt in img_counts.items() if cnt > 1}
+        if tainted_imgs:
+            print(f"Cache-Bereinigung: {len(tainted_imgs)} doppelt zugeordnete Bild-URL(s) verworfen.")
+
+        for d in deals:
+            v_until = d.get("valid_until")
+            if not v_until or is_expired(v_until, today):
+                continue
+            src = d.get("source") or ""
+            vm = (d.get("vision_model") or "").lower()
+            img_url = d.get("image_url") or ""
+            img_base = strip_query(img_url)
+            if img_base and img_base in tainted_imgs:
+                continue
+            has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
+            verified_flyer = (
+                d.get("is_flyer_with_prices") is True
+                or bool(d.get("tiers"))
+                or d.get("app_price") is not None
+                or bool(re.search(r"/main\.(?:jpg|jpeg|png|webp)(?:\?|$)", img_url.lower()))
+            )
+            if src == "MeinProspekt (Vision)" and "lite" not in vm and img_url and has_rich_data and verified_flyer:
+                vision_cache[img_base] = d
+                vision_by_store[(d["store"], v_until)] = d
+            elif "Prospekt (Screenshot)" in src:
+                screenshot_cache[(d["store"], v_until)] = d
+    except Exception as e:
+        print(f"Cache konnte nicht gelesen werden: {e}")
+    return vision_cache, vision_by_store, screenshot_cache
+
+
+def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
+    by_store = {}
+    for item in raw_items:
+        if is_expired(item.get("valid_until"), today):
+            continue
+        by_store.setdefault(item["store"], []).append(item)
+
+    for (store, v_until), s_deal in screenshot_cache.items():
+        if is_expired(v_until, today):
+            continue
+        existing = by_store.get(store, [])
+        if any(i.get("_priority", 1) >= 4 for i in existing):
+            continue
+        s_copy = dict(s_deal)
+        s_copy["_priority"] = 3
+        mp_match = next((i for i in existing if i.get("image_url")), None)
+        if mp_match:
+            s_copy["image_url"] = mp_match["image_url"]
+            s_copy["url"] = mp_match.get("url") or s_copy.get("url")
+        by_store.setdefault(store, []).append(s_copy)
+
+    final = []
+    for store, items in by_store.items():
+        items.sort(
+            key=lambda x: (
+                x.get("_priority", 1),
+                len(x.get("tiers") or []),
+                1 if x.get("app_price") is not None else 0,
+                1 if x.get("image_url") else 0,
+            ),
+            reverse=True,
+        )
+        fin = finalize_deal(items[0])
+        if fin:
+            final.append(fin)
+
+    final.sort(key=lambda d: (d["best_price"], 1 if d["best_price_requires_app"] else 0, d["best_price_min_qty"]))
+    return final
+
+
+def run_self_test():
+    today = date(2026, 12, 29)
+    print("=== SELBSTTEST (Stand 29.12.2026) ===")
+    for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
+        print(s, "->", parse_date_range(s, today=today))
+
+    print("Literpreis-Filter:", strip_liter_prices("V-Markt Monster 0,88 € (1 l = 1.76)"))
+
+    fake_next = {
+        "props": {
+            "offers": [
+                {
+                    "store": "Netto",
+                    "image": "https://content-media.bonial.biz/6c90870f-8daf-49ca-8e6b-98d914385864/main.jpg",
+                    "title": "Monster Energy Drink",
+                },
+                {
+                    "store": "Penny",
+                    "image": "https://content-media.bonial.biz/e267a83a-a717-426b-a97b-e911626b16c0/138072c2-9237-4e22-9965-4d3553f3f6e1.jpg",
+                    "title": "Monster Energy-Drink",
+                },
+            ]
+        }
+    }
+    soup = BeautifulSoup(f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(fake_next)}</script>', "html.parser")
+    imgs, _ = extract_from_next_data(
+        soup,
+        MEINPROSPEKT_URL,
+        "e267a83a-a717-426b-a97b-e911626b16c0",
+        "Penny",
+        {"6c90870f-8daf-49ca-8e6b-98d914385864"},
+        {"https://content-media.bonial.biz/6c90870f-8daf-49ca-8e6b-98d914385864/main.jpg"},
+        "list-json",
+    )
+    print("Isolations-Test Penny (darf kein 6c90870f enthalten):", imgs)
+
+
+def fetch_deals():
+    today = today_berlin()
+    vision_cache, vision_by_store, screenshot_cache = load_active_cached(today)
+    print(f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | Cache: {len(vision_cache)} Vision, {len(screenshot_cache)} Screenshot")
+
+    mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store)
+    covered_stores = {i["store"] for i in mp_items} | {s for (s, _) in screenshot_cache}
+    fb_items = scrape_fallback_urls(today, skip_stores=covered_stores)
+
+    final_deals = merge_all(mp_items + fb_items, screenshot_cache, today)
+
+    output = {
+        "updated_at": datetime.now(BERLIN_TZ).strftime("%d.%m.%Y %H:%M"),
+        "deals": final_deals,
+    }
+    with open("angebote.json", "w", encoding="utf-8") as f:
+        json.dump(output, f, ensure_ascii=False, indent=2)
+
+    print(f"Fertig: {len(final_deals)} gültige Angebote gespeichert.")
+    for d in final_deals:
+        print(
+            f" -> {d['store']}: ab {d['best_price']:.2f} € | "
+            f"Staffeln={len(d['tiers'])} | App={d['app_price']} | OhneApp={d['price_no_app']} | "
+            f"bis {d.get('valid_until') or '-'} | Quelle: {d['source']} | Bild={d.get('image_url')}"
+        )
+
+
+if __name__ == "__main__":
+    if "--test" in sys.argv:
+        run_self_test()
+    else:
+        fetch_deals()
+        fetch_deals()
