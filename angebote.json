@@ -1,31 +1,53 @@
 {
-  "updated_at": "29.12.2026 09:25",
+  "updated_at": "29.12.2026 09:33",
   "deals": [
     {
       "store": "Netto Marken-Discount",
-      "product": "Monster Energy Drink 0,5 l",
+      "product": "Monster Energy Drink versch. Sorten, 0,5 l (auch Zero Zucker)",
       "volume_l": 0.5,
-      "pfand": null,
+      "pfand": 0.25,
       "uvp": 1.59,
-      "single_price": null,
-      "price_no_app": null,
+      "single_price": 1.59,
+      "price_no_app": 1.59,
       "app_only": false,
       "app_name": null,
       "app_price": null,
       "app_discount_pct": null,
       "no_app_discount_pct": null,
-      "tiers": [],
+      "tiers": [
+        {
+          "min_qty": 2,
+          "price": 0.99,
+          "liter_price": 1.98,
+          "discount_pct": 37,
+          "savings": 1.2
+        },
+        {
+          "min_qty": 4,
+          "price": 0.88,
+          "liter_price": 1.76,
+          "discount_pct": 44,
+          "savings": 2.84
+        },
+        {
+          "min_qty": 6,
+          "price": 0.77,
+          "liter_price": 1.54,
+          "discount_pct": 51,
+          "savings": 4.92
+        }
+      ],
       "best_price": 0.77,
-      "best_price_min_qty": 1,
+      "best_price_min_qty": 6,
       "best_price_requires_app": false,
-      "best_price_is_from": true,
-      "single_can_best_price": null,
-      "single_can_no_app_price": null,
-      "note": null,
+      "best_price_is_from": false,
+      "single_can_best_price": 1.59,
+      "single_can_no_app_price": 1.59,
+      "note": "Ab 6 Dosen bleibt der Einzelpreis gleich.",
       "valid_from": "28.12.2026",
       "valid_until": "02.01.2027",
-      "image_url": "https://content-media.bonial.biz/6c90870f-8daf-49ca-8e6b-98d914385864/main.jpg?impolicy=SEO-OFFER",
-      "source": "MeinProspekt (Detailbild)",
+      "image_url": "https://content-media.bonial.biz/6c90870f-8daf-49ca-8e6b-98d914385864/main.jpg",
+      "source": "MeinProspekt (Vision)",
       "url": "https://www.meinprospekt.de/angebote/monster-energy"
     },
     {
