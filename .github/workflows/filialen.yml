@@ -1,0 +1,39 @@
+name: Filialstandorte aktualisieren
+
+on:
+  schedule:
+    - cron: '15 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  filialen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Repo auschecken
+        uses: actions/checkout@v4
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Pakete installieren
+        run: pip install requests
+
+      - name: Filialstandorte aktualisieren
+        run: python filialen.py
+
+      - name: Änderungen speichern
+        run: |
+          git config user.name "Monster-Bot"
+          git config user.email "bot@users.noreply.github.com"
+          [ -f filialen.json ] || exit 0
+          git add filialen.json
+          git diff --staged --quiet && exit 0
+          git commit -m "Update Filialen $(date +'%Y-%m-%d')"
+          git pull --rebase origin "${GITHUB_REF_NAME:-main}"
+          git push
