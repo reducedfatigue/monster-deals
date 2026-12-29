@@ -11,6 +11,7 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
@@ -32,14 +33,12 @@ jobs:
       - name: Scraper ausführen
         run: python scraper.py
 
-      - name: Filialstandorte aktualisieren
-        run: python filialen.py
-
       - name: Änderungen speichern
         run: |
           git config user.name "Monster-Bot"
           git config user.email "bot@users.noreply.github.com"
           git add angebote.json
-          [ -f filialen.json ] && git add filialen.json || true
-          git diff --staged --quiet || git commit -m "Update Angebote $(date +'%Y-%m-%d')"
+          git diff --staged --quiet && exit 0
+          git commit -m "Update Angebote $(date +'%Y-%m-%d')"
+          git pull --rebase origin "${GITHUB_REF_NAME:-main}"
           git push
