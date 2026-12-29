@@ -1,11 +1,11 @@
 import base64
 import json
-import mimetypes
 import os
 import re
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -17,6 +17,11 @@ except Exception:
     BERLIN_TZ = timezone(timedelta(hours=1))
 
 MEINPROSPEKT_URL = "https://www.meinprospekt.de/angebote/monster-energy"
+
+FALLBACK_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+]
 
 FALLBACK_URLS = [
     "https://www.aktionspreis.de/angebote/monster-energy-0-5l",
@@ -109,13 +114,21 @@ NOTE_RE = re.compile(
     re.IGNORECASE,
 )
 
-VISION_PROMPT = """Analysiere dieses deutsche Supermarkt-Prospektbild für Monster Energy Drink Angebote sehr genau.
-Gib ausschließlich ein gültiges JSON-Array zurück (kein Markdown, keine Erklärungen).
-Wenn kein Monster Energy Angebot zu sehen ist, gib [] zurück.
 
-Für jedes Monster Energy Angebot nutze exakt dieses JSON-Format:
-{
-  "store": "Marktname oder null",
+def build_vision_prompt(store_hint: str, teaser_price=None) -> str:
+    hint_lines = [f"Bekannter Markt laut Prospekt-Übersicht: {store_hint}"]
+    if teaser_price is not None:
+        hint_lines.append(f"Bekannter Einstiegspreis laut Übersicht: ab {teaser_price:.2f} €")
+    context = "\n".join(hint_lines)
+
+    return f"""Analysiere dieses zugeschnittene deutsche Supermarkt-Prospektbild für ein Monster Energy Drink Angebot sehr genau.
+{context}
+
+Dieses Bild stammt direkt aus der Monster-Energy-Angebotsliste dieses Marktes. Gib deshalb ausschließlich ein gültiges JSON-Array mit genau 1 Objekt zurück (kein Markdown, keine Erklärungen). Gib nur dann [] zurück, wenn offensichtlich ein völlig anderes Produkt ohne Bezug zu Monster Energy abgebildet ist.
+
+Nutze exakt dieses JSON-Format:
+{{
+  "store": "{store_hint}",
   "product": "Produktname inkl. 0,5 l und Hinweis auf Sorten/Zero falls sichtbar",
   "volume_l": 0.5,
   "pfand": 0.25,
@@ -127,24 +140,32 @@ Für jedes Monster Energy Angebot nutze exakt dieses JSON-Format:
   "app_discount_pct": 44,
   "no_app_discount_pct": 37,
   "tiers": [
-    {"min_qty": 2, "price": 0.99, "liter_price": 1.98, "discount_pct": 37, "savings": null},
-    {"min_qty": 4, "price": 0.88, "liter_price": 1.76, "discount_pct": 44, "savings": 2.84},
-    {"min_qty": 6, "price": 0.77, "liter_price": 1.54, "discount_pct": 51, "savings": 4.92}
+    {{"min_qty": 2, "price": 0.99, "liter_price": 1.98, "discount_pct": 37, "savings": null}},
+    {{"min_qty": 4, "price": 0.88, "liter_price": 1.76, "discount_pct": 44, "savings": 2.84}},
+    {{"min_qty": 6, "price": 0.77, "liter_price": 1.54, "discount_pct": 51, "savings": 4.92}}
   ],
   "note": "Fußnote falls vorhanden (z.B. Ab 6 Dosen bleibt der Einzelpreis gleich.) oder null",
   "valid_until": "DD.MM.YYYY falls sichtbar, sonst null"
-}
+}}
 
 Wichtige Regeln:
 - Hochgestellte Fußnotenziffern direkt am Preis weglassen (z.B. 0.77³ -> 0.77, 0.88² -> 0.88).
 - Lies auch kleinen Fließtext im Bild aufmerksam aus (z.B. Einzelpreis, Pfand, Grundpreis, "mit App", "ohne App", "Nur mit App", "ab 2/4/6 Dosen", Ersparnis-Kästchen wie "2.84 SPAREN" oder "4.92 SPAREN").
 - Gibt es einen App-Preis UND einen regulären Angebotspreis ohne App (z.B. "0.99" und "Nur mit App 0.88"), trage 0.88 in app_price, 0.99 in price_no_app und single_price sowie die jeweiligen Rabattprozente als positive ganze Zahlen ein; tiers bleibt [].
 - Gibt es eine Preisstaffelung (z.B. ab 2 / ab 4 / ab 6 Dosen), trage alle Staffeln in tiers ein und den Einzelpreis (falls sichtbar) in single_price und price_no_app; app_price und app_name bleiben null (außer eine Staffel gilt ausdrücklich nur mit App).
-- Nicht sichtbare Felder auf null setzen, niemals erfinden. Zahlen immer als JSON-Zahl mit Punkt (z.B. 0.88) ausgeben."""
+- Gibt es nur einen einfachen Angebotspreis ohne App und ohne Staffel (z.B. "0.88"), trage diesen in price_no_app und single_price ein; app_price und tiers bleiben null/leer.
+- Nicht sichtbare oder wirklich unlesbare Felder zwingend auf null setzen, niemals erfinden. Zahlen immer als JSON-Zahl mit Punkt (z.B. 0.88) ausgeben."""
 
 
 def today_berlin() -> date:
     return datetime.now(BERLIN_TZ).date()
+
+
+def strip_query(url: str) -> str:
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 def decode_html(resp: requests.Response) -> str:
@@ -282,12 +303,53 @@ def calc_discount(ref, price):
     return None
 
 
+def detect_image_mime(data: bytes, header_mime: str):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if header_mime in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
+        return header_mime
+    return None
+
+
+def download_best_image(image_url: str):
+    """Probiert bei Query-Parametern (z. B. ?impolicy=SEO-OFFER) auch die Bild-URL ohne Parameter."""
+    base_url = strip_query(image_url)
+    urls_to_try = [base_url, image_url] if base_url and base_url != image_url else [image_url]
+
+    best = None
+    for candidate_url in urls_to_try:
+        try:
+            resp = requests.get(candidate_url, headers=IMAGE_HEADERS, timeout=25)
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            size = len(resp.content)
+            label = "ohne Query" if candidate_url == base_url and base_url != image_url else "Karten-URL"
+            print(f"    Bild-Test ({label}): HTTP {resp.status_code} | {ctype or '-'} | {size} Bytes")
+            if resp.status_code != 200 or not (2000 <= size <= 10 * 1024 * 1024):
+                continue
+            mime = detect_image_mime(resp.content, ctype)
+            if not mime:
+                continue
+            if best is None or size > best[2]:
+                best = (resp.content, mime, size, candidate_url)
+        except Exception as e:
+            print(f"    Bild-Abruf fehlgeschlagen ({candidate_url}): {e}")
+
+    if best is None:
+        return None
+    raw_bytes, mime, size, chosen_url = best
+    print(f"    -> Verwendetes Bild: {size} Bytes | {mime}")
+    return raw_bytes, mime, chosen_url
+
+
 def pick_best_image(tag, base_url: str):
     if not tag:
         return None
     candidates = []
 
-    # srcset zuerst mit echter Breiten-Gewichtung auswerten (auch bei Kommas in CDN-URLs)
     for attr in ("data-srcset", "srcset"):
         raw = (tag.get(attr) or "").strip()
         if not raw:
@@ -680,91 +742,128 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
 
 def get_vision_config():
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    model = os.environ.get("GEMINI_MODEL", "").strip().removeprefix("models/").strip()
-    return api_key, model
+    primary_model = os.environ.get("GEMINI_MODEL", "").strip().removeprefix("models/").strip()
+    return api_key, primary_model
 
 
-def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid_until):
-    api_key, model = get_vision_config()
-    if not api_key or not model:
+def get_vision_models(primary_model: str) -> list:
+    models = []
+    for m in [primary_model] + FALLBACK_MODELS:
+        clean = (m or "").strip().removeprefix("models/").strip()
+        if clean and clean not in models:
+            models.append(clean)
+    return models
+
+
+def model_log_label(model_name: str, primary_model: str) -> str:
+    return "GEMINI_MODEL (Secret)" if model_name == primary_model else model_name
+
+
+def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid_until, teaser_price=None):
+    api_key, primary_model = get_vision_config()
+    if not api_key or not primary_model:
         return None
 
-    try:
-        print(f"    Lade Detailbild: {image_url}")
-        img_resp = requests.get(image_url, headers=IMAGE_HEADERS, timeout=25)
-        mime = (img_resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        print(f"    Bild-Antwort: HTTP {img_resp.status_code} | Content-Type={mime or '-'} | {len(img_resp.content)} Bytes")
-        img_resp.raise_for_status()
+    img_data = download_best_image(image_url)
+    if img_data is None:
+        print(f"::warning::Kein gültiges Detailbild für {store_hint} geladen.")
+        return None
 
-        raw_bytes = img_resp.content
-        if len(raw_bytes) < 2000 or len(raw_bytes) > 10 * 1024 * 1024:
-            msg = f"Bild für {store_hint} übersprungen (ungewöhnliche Größe: {len(raw_bytes)} Bytes)"
-            print(f"::warning::{msg}")
-            return None
+    raw_bytes, mime, chosen_url = img_data
+    b64 = base64.b64encode(raw_bytes).decode("utf-8")
+    prompt = build_vision_prompt(store_hint, teaser_price=teaser_price)
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {"mime_type": mime, "data": b64}},
+            ]
+        }],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
 
-        if not mime.startswith("image/"):
-            mime = mimetypes.guess_type(image_url)[0] or "image/jpeg"
-
-        b64 = base64.b64encode(raw_bytes).decode("utf-8")
+    models_to_try = get_vision_models(primary_model)
+    for idx, model in enumerate(models_to_try):
+        label = model_log_label(model, primary_model)
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        payload = {
-            "contents": [{
-                "parts": [
-                    {"text": VISION_PROMPT},
-                    {"inline_data": {"mime_type": mime, "data": b64}},
-                ]
-            }],
-            "generationConfig": {"responseMimeType": "application/json"},
-        }
-        print(f"    Sende an Gemini-Modell '{model}'...")
-        resp = requests.post(
-            endpoint,
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json=payload,
-            timeout=90,
-        )
-        if resp.status_code != 200:
-            err_preview = " ".join(resp.text.split())[:500]
-            print(f"    API-Fehler {resp.status_code}: {err_preview}")
-            print(f"::warning::Vision-Analyse fehlgeschlagen ({store_hint}): HTTP {resp.status_code}")
-            return None
+        max_attempts = 2 if idx == 0 else 1
 
-        raw_text = extract_gemini_text(resp.json())
-        try:
-            items = parse_gemini_json(raw_text)
-        except Exception as je:
-            print(f"    JSON-Parsing fehlgeschlagen ({je}). Roh-Antwort: {raw_text[:400]}")
-            print(f"::warning::Vision-JSON ungültig ({store_hint}): {je}")
-            return None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                print(f"    Sende an {label} (Versuch {attempt}/{max_attempts})...")
+                resp = requests.post(
+                    endpoint,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=45,
+                )
+            except requests.exceptions.Timeout:
+                print(f"    Timeout (45s) bei {label} -> wechsle auf nächstes Modell.")
+                break
+            except requests.exceptions.RequestException as e:
+                print(f"    Verbindungsfehler bei {label}: {e}")
+                if attempt < max_attempts:
+                    time.sleep(5)
+                    continue
+                break
 
-        if not items:
-            print(f"    Vision hat kein Monster-Angebot im Bild erkannt. Roh-Antwort: {raw_text[:300]}")
-            print(f"::warning::Vision hat kein Angebot erkannt ({store_hint})")
-            return None
+            if resp.status_code == 200:
+                try:
+                    raw_text = extract_gemini_text(resp.json())
+                    items = parse_gemini_json(raw_text)
+                except Exception as je:
+                    print(f"    JSON-Fehler bei {label}: {je}")
+                    break
 
-        item = items[0]
-        item["store"] = store_hint or canonical_store(item.get("store"))
-        item["valid_from"] = valid_from
-        item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
-        item["image_url"] = image_url
-        item["source"] = "MeinProspekt (Vision)"
-        print(
-            f"    Vision-Erfolg ({item['store']}): "
-            f"tiers={len(item.get('tiers') or [])} | "
-            f"app={item.get('app_price')} ({item.get('app_name')}) | "
-            f"ohne_app={item.get('price_no_app')} | uvp={item.get('uvp')}"
-        )
-        return item
-    except Exception as e:
-        print(f"    Vision-Analyse fehlgeschlagen ({store_hint}): {e}")
-        print(f"::warning::Vision-Analyse fehlgeschlagen ({store_hint}): {e}")
-        return None
+                if not items:
+                    print(f"    {label} gab [] zurück -> wechsle auf nächstes Modell.")
+                    break
+
+                item = items[0]
+                has_price_info = (
+                    bool(item.get("tiers"))
+                    or safe_float(item.get("app_price")) is not None
+                    or safe_float(item.get("price_no_app")) is not None
+                    or safe_float(item.get("single_price")) is not None
+                )
+                if not has_price_info:
+                    print(f"    {label} lieferte keine lesbaren Preise ({raw_text[:250]}) -> wechsle auf nächstes Modell.")
+                    break
+
+                item["store"] = store_hint or canonical_store(item.get("store"))
+                item["valid_from"] = valid_from
+                item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
+                item["image_url"] = chosen_url
+                item["source"] = "MeinProspekt (Vision)"
+                print(
+                    f"    Vision-Erfolg mit {label} ({item['store']}): "
+                    f"tiers={len(item.get('tiers') or [])} | "
+                    f"app={item.get('app_price')} ({item.get('app_name')}) | "
+                    f"ohne_app={item.get('price_no_app')} | uvp={item.get('uvp')}"
+                )
+                return item
+
+            err_preview = " ".join(resp.text.split())[:350]
+            print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
+
+            if resp.status_code in (401, 403):
+                print(f"::warning::API-Key abgelehnt (HTTP {resp.status_code}) – bitte GEMINI_API_KEY prüfen.")
+                return None
+            if resp.status_code in (429, 500, 503, 504) and attempt < max_attempts:
+                print("    Überlastung – warte 5 Sekunden für zweiten Versuch...")
+                time.sleep(5)
+                continue
+            break
+
+    print(f"::warning::Vision-Analyse für {store_hint} auf allen Modellen fehlgeschlagen.")
+    return None
 
 
 def scrape_meinprospekt(today: date, vision_cache: dict):
-    api_key, model = get_vision_config()
+    api_key, primary_model = get_vision_config()
     key_status = f"gesetzt ({len(api_key)} Zeichen)" if api_key else "FEHLT"
-    print(f"Secrets-Check: GEMINI_API_KEY={key_status} | GEMINI_MODEL='{model or 'FEHLT'}'")
+    fallback_info = ", ".join(FALLBACK_MODELS)
+    print(f"Secrets-Check: GEMINI_API_KEY={key_status} | GEMINI_MODEL={'gesetzt' if primary_model else 'FEHLT'} | Fallbacks=[{fallback_info}]")
     print(f"Prüfe Hauptquelle: {MEINPROSPEKT_URL}")
 
     try:
@@ -791,15 +890,16 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
             cards = parse_json_ld_or_next(soup, resp.url, validity_map)
         print(f"Gefundene MeinProspekt-Detailkarten: {len(cards)}")
 
-        has_vision = bool(api_key and model)
+        has_vision = bool(api_key and primary_model)
         results = []
-        for card in cards:
+        for idx, card in enumerate(cards):
             img_url = card.get("image_url")
             store = card["store"]
             print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {card.get('valid_until')} | Bild={bool(img_url)}")
 
-            if img_url and img_url in vision_cache:
-                cached = dict(vision_cache[img_url])
+            ckey = strip_query(img_url)
+            if ckey and ckey in vision_cache:
+                cached = dict(vision_cache[ckey])
                 cached["valid_from"] = card.get("valid_from") or cached.get("valid_from")
                 cached["valid_until"] = card.get("valid_until") or cached.get("valid_until")
                 cached["url"] = card.get("url") or MEINPROSPEKT_URL
@@ -809,8 +909,14 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
                 continue
 
             if img_url and has_vision:
+                if idx > 0:
+                    time.sleep(1)
                 vision_item = analyze_image_with_gemini(
-                    img_url, store, card.get("valid_from"), card.get("valid_until")
+                    img_url,
+                    store,
+                    card.get("valid_from"),
+                    card.get("valid_until"),
+                    teaser_price=card.get("teaser_price"),
                 )
                 if vision_item:
                     vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
@@ -974,7 +1080,7 @@ def load_active_cached(today: date):
             src = d.get("source") or ""
             has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
             if src == "MeinProspekt (Vision)" and d.get("image_url") and has_rich_data:
-                vision_cache[d["image_url"]] = d
+                vision_cache[strip_query(d["image_url"])] = d
             elif "Prospekt (Screenshot)" in src:
                 screenshot_cache[(d["store"], v_until)] = d
     except Exception as e:
@@ -1027,6 +1133,8 @@ def run_self_test():
     print("=== SELBSTTEST (Stand 29.12.2026) ===")
     for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
         print(s, "->", parse_date_range(s, today=today))
+    print("Query-Strip:", strip_query("https://content-media.bonial.biz/abc/main.jpg?impolicy=SEO-OFFER"))
+    print("Modell-Kette:", get_vision_models("gemini-helium"))
     fake_thinking_body = {
         "candidates": [{
             "content": {
