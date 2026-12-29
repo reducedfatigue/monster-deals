@@ -378,7 +378,7 @@
 
   <script>
     const LOC_STORAGE_KEY = 'monster_deals_location_v1';
-    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v1';
+    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v2';
     const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const VALID_RADII = [15, 25, 50, 100];
     const GPS_TARGET_ACCURACY_M = 250;
@@ -389,7 +389,6 @@
       'https://overpass-api.de/api/interpreter',
       'https://overpass.kumi.systems/api/interpreter',
     ];
-    const SHOP_FILTER = '^(supermarket|beverages|chemist|convenience|department_store|discount)$';
 
     const STORE_RULES = {
       'netto marken-discount': {
@@ -621,6 +620,12 @@
       return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
+    function makeBbox(lat, lon, radiusKm) {
+      const dLat = radiusKm / 111.32;
+      const dLon = radiusKm / (111.32 * Math.max(Math.cos(lat * Math.PI / 180), 0.2));
+      return `${(lat - dLat).toFixed(4)},${(lon - dLon).toFixed(4)},${(lat + dLat).toFixed(4)},${(lon + dLon).toFixed(4)}`;
+    }
+
     function escapeOverpassFallback(name) {
       return name
         .replace(/["\\]/g, '')
@@ -638,6 +643,27 @@
         overpass: overpassToken || escapeOverpassFallback(key),
         match: tags => re.test(`${tags.brand || ''} ${tags.name || ''}`),
       };
+    }
+
+    function getShopTypesForStores(rules) {
+      const set = new Set();
+      for (const { store } of rules) {
+        const k = String(store || '').toLowerCase();
+        if (k === 'rossmann' || k === 'müller') {
+          set.add('chemist');
+          set.add('department_store');
+          set.add('supermarket');
+        } else if (k === 'trinkgut' || k === 'getränke hoffmann') {
+          set.add('beverages');
+          set.add('supermarket');
+        } else if (k === 'v-markt' || k === 'globus') {
+          set.add('supermarket');
+          set.add('department_store');
+        } else {
+          set.add('supermarket');
+        }
+      }
+      return [...set];
     }
 
     async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
@@ -723,19 +749,19 @@
       }));
     }
 
-    async function fetchOverpassDistances(lat, lon, queryRadiusKm, uniqueStores) {
-      const distances = {};
-      uniqueStores.forEach(s => { distances[s] = null; });
-      if (!uniqueStores.length) return distances;
-
-      const rules = uniqueStores.map(store => ({ store, rule: getStoreRule(store) }));
+    async function runOverpassStep(lat, lon, radiusKm, rules) {
+      if (!rules.length) return {};
+      const bbox = makeBbox(lat, lon, radiusKm);
       const patterns = [...new Set(rules.map(r => r.rule.overpass).filter(Boolean))];
       const patStr = patterns.join('|');
-      const radiusM = Math.round(queryRadiusKm * 1000);
-      const latS = lat.toFixed(5);
-      const lonS = lon.toFixed(5);
+      const shopTypes = getShopTypesForStores(rules);
 
-      const query = `[out:json][timeout:25];(nwr["shop"~"${SHOP_FILTER}"]["brand"~"${patStr}",i](around:${radiusM},${latS},${lonS});nwr["shop"~"${SHOP_FILTER}"]["name"~"${patStr}",i](around:${radiusM},${latS},${lonS}););out center tags;`;
+      const clauses = [];
+      for (const st of shopTypes) {
+        clauses.push(`nw["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
+        clauses.push(`nw["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
+      }
+      const query = `[out:json][timeout:20];(${clauses.join('')});out center tags qt;`;
       const body = 'data=' + encodeURIComponent(query);
 
       let lastErr = null;
@@ -745,31 +771,128 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
             body,
-          }, 28000);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          }, 24000);
+          if (!res.ok) {
+            throw new Error(res.status === 429 ? 'HTTP 429 (zu viele Anfragen)' : res.status === 504 ? 'HTTP 504 (Server-Timeout)' : `HTTP ${res.status}`);
+          }
           const data = await res.json();
+          if (data.remark && /runtime error|timed out|too many|out of memory/i.test(data.remark)) {
+            throw new Error(`Overpass-Limit: ${String(data.remark).slice(0, 80)}`);
+          }
           const elements = Array.isArray(data.elements) ? data.elements : [];
-
+          const found = {};
           for (const el of elements) {
             const elLat = Number(el.lat ?? el.center?.lat);
             const elLon = Number(el.lon ?? el.center?.lon);
             if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
             const tags = el.tags || {};
             const dist = haversineKm(lat, lon, elLat, elLon);
+            if (dist > radiusKm) continue;
             for (const { store, rule } of rules) {
               if (rule.match(tags)) {
-                if (distances[store] === null || dist < distances[store]) {
-                  distances[store] = Number(dist.toFixed(2));
+                if (found[store] === undefined || dist < found[store]) {
+                  found[store] = Number(dist.toFixed(2));
                 }
               }
             }
           }
-          return distances;
+          return found;
         } catch (err) {
-          lastErr = err;
+          lastErr = err && err.name === 'AbortError' ? new Error('Timeout (> 24 s)') : err;
+          console.warn(`Overpass-Fehler (${endpoint}, ${radiusKm} km):`, lastErr);
         }
       }
       throw lastErr || new Error('Overpass-API nicht erreichbar');
+    }
+
+    async function fetchNominatimFallback(lat, lon, radiusKm, rules) {
+      const dLat = radiusKm / 111.32;
+      const dLon = radiusKm / (111.32 * Math.max(Math.cos(lat * Math.PI / 180), 0.2));
+      const viewbox = `${(lon - dLon).toFixed(4)},${(lat + dLat).toFixed(4)},${(lon + dLon).toFixed(4)},${(lat - dLat).toFixed(4)}`;
+      const found = {};
+
+      for (let i = 0; i < rules.length; i++) {
+        const { store, rule } = rules[i];
+        if (i > 0) await new Promise(r => setTimeout(r, 1100));
+        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(store)}&countrycodes=de&format=jsonv2&bounded=1&viewbox=${viewbox}&limit=10&extratags=1&accept-language=de`;
+        const res = await fetchWithTimeout(url, {}, 12000);
+        if (!res.ok) {
+          throw new Error(`Nominatim HTTP ${res.status}`);
+        }
+        const items = await res.json();
+        if (!Array.isArray(items)) continue;
+        for (const item of items) {
+          if (item.class !== 'shop') continue;
+          const elLat = Number(item.lat);
+          const elLon = Number(item.lon);
+          if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
+          const dist = haversineKm(lat, lon, elLat, elLon);
+          if (dist > radiusKm) continue;
+          const tags = {
+            ...(item.extratags || {}),
+            name: item.name || String(item.display_name || '').split(',')[0].trim(),
+          };
+          if (rule.match(tags)) {
+            if (found[store] === undefined || dist < found[store]) {
+              found[store] = Number(dist.toFixed(2));
+            }
+          }
+        }
+      }
+      return found;
+    }
+
+    async function fetchStoreDistances(lat, lon, targetRadiusKm, uniqueStores) {
+      const distances = {};
+      uniqueStores.forEach(s => { distances[s] = null; });
+      if (!uniqueStores.length) return distances;
+
+      const allRules = uniqueStores.map(store => ({ store, rule: getStoreRule(store) }));
+      const steps = targetRadiusKm > 5 ? [5, targetRadiusKm] : [targetRadiusKm];
+
+      let remaining = allRules.slice();
+      let lastErr = null;
+      let overpassWorked = false;
+
+      for (const stepKm of steps) {
+        if (!remaining.length) break;
+        try {
+          const found = await runOverpassStep(lat, lon, stepKm, remaining);
+          overpassWorked = true;
+          for (const { store } of remaining) {
+            if (typeof found[store] === 'number') {
+              distances[store] = found[store];
+            }
+          }
+          remaining = remaining.filter(r => distances[r.store] === null);
+        } catch (err) {
+          lastErr = err;
+          break;
+        }
+      }
+
+      if (remaining.length && lastErr) {
+        try {
+          const fbFound = await fetchNominatimFallback(lat, lon, targetRadiusKm, remaining);
+          for (const { store } of remaining) {
+            if (typeof fbFound[store] === 'number') {
+              distances[store] = fbFound[store];
+            }
+          }
+          lastErr = null;
+        } catch (fbErr) {
+          console.warn('Nominatim-Fallback fehlgeschlagen:', fbErr);
+          if (!overpassWorked) {
+            throw lastErr;
+          }
+        }
+      }
+
+      if (remaining.length && lastErr) {
+        throw lastErr;
+      }
+
+      return distances;
     }
 
     async function runRadiusCheck() {
@@ -806,18 +929,19 @@
       setLocButtonsBusy(true);
       render();
 
-      const queryRadiusKm = Math.max(locationState.radiusKm, 50);
+      const queryRadiusKm = locationState.radiusKm;
       try {
-        const distances = await fetchOverpassDistances(locationState.lat, locationState.lon, queryRadiusKm, uniqueStores);
+        const distances = await fetchStoreDistances(locationState.lat, locationState.lon, queryRadiusKm, uniqueStores);
         if (reqId !== locationReqId) return;
         osmDistances = distances;
         osmStatus = 'ready';
         writeOsmCache(locationState.lat, locationState.lon, queryRadiusKm, distances);
       } catch (e) {
         if (reqId !== locationReqId) return;
+        const reason = e && e.message ? ` (${e.message})` : '';
         osmStatus = 'error';
         osmDistances = {};
-        osmErrorMsg = 'Umkreisprüfung gerade nicht erreichbar – es werden alle Angebote gezeigt.';
+        osmErrorMsg = `Umkreisprüfung gerade nicht erreichbar${reason} – es werden alle Angebote gezeigt.`;
       } finally {
         if (reqId === locationReqId) {
           setLocButtonsBusy(false);
