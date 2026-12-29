@@ -103,6 +103,7 @@
     }
     .loc-link-btn:hover { background: rgba(255, 255, 255, 0.08); }
     .loc-hidden-note { margin-top: 4px; font-size: 0.74rem; color: var(--muted); }
+    .loc-coord-note { margin-top: 3px; font-size: 0.71rem; color: #7e7e7e; }
     .loc-warn-note {
       margin-top: 6px;
       padding: 6px 8px;
@@ -377,14 +378,15 @@
   </div>
 
   <script>
-    const LOC_STORAGE_KEY = 'monster_deals_location_v1';
-    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v4';
+    const LOC_STORAGE_KEY = 'monster_deals_location_v2';
+    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v5';
     const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const VALID_RADII = [15, 25, 50, 100];
     const GPS_TARGET_ACCURACY_M = 250;
     const GPS_MAX_WAIT_MS = 10000;
     const GPS_COARSE_WARN_M = 5000;
     const GPS_VERY_COARSE_M = 20000;
+    const MAX_PLAUSIBLE_DE_KM = 1000;
     const OVERPASS_ENDPOINTS = [
       'https://overpass-api.de/api/interpreter',
       'https://overpass.kumi.systems/api/interpreter',
@@ -545,6 +547,7 @@
     let locationState = null;
     let osmStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'partial' | 'error'
     let osmDistances = {};
+    let osmNearestCoords = {};
     let distanceSourceLabel = '';
     let uncheckedStores = [];
     let osmErrorMsg = '';
@@ -554,6 +557,12 @@
     let locationReqId = 0;
     let activeWatchId = null;
     let activeWatchTimer = null;
+
+    function isInGermany(lat, lon) {
+      return Number.isFinite(lat) && Number.isFinite(lon) &&
+             lat >= 47.0 && lat <= 55.5 &&
+             lon >= 5.5 && lon <= 15.5;
+    }
 
     function escapeHtml(value) {
       return String(value ?? '')
@@ -570,6 +579,10 @@
 
     function fmtDist(km) {
       return km < 10 ? km.toFixed(1).replace('.', ',') + ' km' : Math.round(km) + ' km';
+    }
+
+    function fmtCoord(lat, lon) {
+      return `${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}`;
     }
 
     function fmtAccuracy(meters) {
@@ -607,7 +620,13 @@
       if (!raw) return null;
       try {
         const obj = JSON.parse(raw);
-        if (!Number.isFinite(obj.lat) || !Number.isFinite(obj.lon)) return null;
+        const lat = Number(obj.lat);
+        const lon = Number(obj.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+        if (obj.mode !== 'gps' && !isInGermany(lat, lon)) {
+          storageRemove(LOC_STORAGE_KEY);
+          return null;
+        }
         const radiusKm = VALID_RADII.includes(Number(obj.radiusKm)) ? Number(obj.radiusKm) : 50;
         const accuracyM = (
           obj.accuracyM !== null &&
@@ -619,8 +638,9 @@
           mode: obj.mode === 'gps' ? 'gps' : 'plz',
           plz: typeof obj.plz === 'string' ? obj.plz : '',
           label: typeof obj.label === 'string' && obj.label ? obj.label : 'Ausgewählter Standort',
-          lat: Number(obj.lat),
-          lon: Number(obj.lon),
+          geoSource: typeof obj.geoSource === 'string' ? obj.geoSource : (obj.mode === 'gps' ? 'GPS' : 'PLZ'),
+          lat,
+          lon,
           accuracyM,
           radiusKm,
           enabled: obj.enabled !== false,
@@ -639,19 +659,22 @@
     }
 
     function haversineKm(lat1, lon1, lat2, lon2) {
-      const toRad = d => d * Math.PI / 180;
+      const toRad = d => (d * Math.PI) / 180;
       const R = 6371;
       const dLat = toRad(lat2 - lat1);
       const dLon = toRad(lon2 - lon1);
-      const a = Math.sin(dLat / 2) ** 2 +
+      const sinLat = Math.sin(dLat / 2);
+      const sinLon = Math.sin(dLon / 2);
+      const a = sinLat * sinLat +
                 Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
-                Math.sin(dLon / 2) ** 2;
-      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+                sinLon * sinLon;
+      const clamped = Math.min(1, Math.max(0, a));
+      return R * 2 * Math.atan2(Math.sqrt(clamped), Math.sqrt(1 - clamped));
     }
 
     function makeBbox(lat, lon, radiusKm) {
       const dLat = radiusKm / 111.32;
-      const dLon = radiusKm / (111.32 * Math.max(Math.cos(lat * Math.PI / 180), 0.2));
+      const dLon = radiusKm / (111.32 * Math.max(Math.cos((lat * Math.PI) / 180), 0.2));
       return `${(lat - dLat).toFixed(4)},${(lon - dLon).toFixed(4)},${(lat + dLat).toFixed(4)},${(lon + dLon).toFixed(4)}`;
     }
 
@@ -748,7 +771,10 @@
 
     function computeLocalDistances(lat, lon, uniqueStores) {
       const localFound = {};
+      const localCoords = {};
       const missing = [];
+      let skipped = 0;
+
       for (const store of uniqueStores) {
         const entry = findFilialEntry(store);
         const coords = entry && Array.isArray(entry.coords) ? entry.coords : null;
@@ -757,32 +783,55 @@
           continue;
         }
         let minDist = Infinity;
+        let bestCoord = null;
         for (let i = 0; i < coords.length; i++) {
           const p = coords[i];
           if (!Array.isArray(p) || p.length < 2) continue;
-          const d = haversineKm(lat, lon, Number(p[0]), Number(p[1]));
-          if (d < minDist) minDist = d;
+          let pLat = Number(p[0]);
+          let pLon = Number(p[1]);
+          if (!isInGermany(pLat, pLon)) {
+            if (isInGermany(pLon, pLat)) {
+              const tmp = pLat;
+              pLat = pLon;
+              pLon = tmp;
+            } else {
+              skipped++;
+              continue;
+            }
+          }
+          const d = haversineKm(lat, lon, pLat, pLon);
+          if (Number.isFinite(d) && d < minDist) {
+            minDist = d;
+            bestCoord = [pLat, pLon];
+          }
         }
-        if (Number.isFinite(minDist)) {
+        if (Number.isFinite(minDist) && bestCoord) {
           localFound[store] = Number(minDist.toFixed(2));
+          localCoords[store] = bestCoord;
         } else {
           missing.push(store);
         }
       }
-      return { localFound, missing };
+      return { localFound, localCoords, missing, skipped };
     }
 
     async function geocodePlz(plz) {
+      let zippoNote = '';
       try {
         const res = await fetchWithTimeout(`https://api.zippopotam.us/de/${encodeURIComponent(plz)}`, {}, 8000);
         if (res.ok) {
           const data = await res.json();
           const place = data.places?.[0];
-          const lat = Number(place?.latitude);
-          const lon = Number(place?.longitude);
-          if (Number.isFinite(lat) && Number.isFinite(lon)) {
-            const name = place['place name'] || '';
-            return { lat, lon, label: name ? `${plz} ${name}` : plz };
+          const rawLat = place?.latitude;
+          const rawLon = place?.longitude;
+          if (rawLat !== undefined && rawLat !== '' && rawLon !== undefined && rawLon !== '') {
+            const lat = Number(String(rawLat).replace(',', '.'));
+            const lon = Number(String(rawLon).replace(',', '.'));
+            if (isInGermany(lat, lon)) {
+              const name = place['place name'] || '';
+              return { lat, lon, label: name ? `${plz} ${name}` : plz, geoSource: 'Zippopotam' };
+            }
+            zippoNote = `Zippopotam lieferte unplausible Koordinaten (${fmtCoord(lat, lon)})`;
           }
         }
       } catch (e) {}
@@ -791,7 +840,7 @@
       const res2 = await fetchWithTimeout(nomUrl, {}, 10000);
       if (!res2.ok) {
         const detail = extractHttpErrorDetail(await res2.text().catch(() => ''));
-        throw new Error(`PLZ-Dienst nicht erreichbar (HTTP ${res2.status}${detail ? ': ' + detail : ''}).`);
+        throw new Error(`PLZ-Dienst nicht erreichbar (HTTP ${res2.status}${detail ? ': ' + detail : ''}).${zippoNote ? ' ' + zippoNote : ''}`);
       }
       const arr = await res2.json();
       if (!Array.isArray(arr) || !arr.length) {
@@ -799,11 +848,11 @@
       }
       const lat = Number(arr[0].lat);
       const lon = Number(arr[0].lon);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-        throw new Error(`Ungültige Koordinaten für PLZ ${plz}.`);
+      if (!isInGermany(lat, lon)) {
+        throw new Error(`Unplausible Koordinaten für PLZ ${plz} (${fmtCoord(lat, lon)}).`);
       }
       const town = arr[0].name || String(arr[0].display_name || '').split(',')[0].trim();
-      return { lat, lon, label: town ? `${plz} ${town}` : plz };
+      return { lat, lon, label: town ? `${plz} ${town}` : plz, geoSource: 'Nominatim' };
     }
 
     async function reverseGeocode(lat, lon) {
@@ -834,6 +883,7 @@
         const out = {};
         for (const s of stores) {
           if (!Object.prototype.hasOwnProperty.call(cache.distances, s)) return null;
+          if (typeof cache.distances[s] === 'number' && cache.distances[s] > MAX_PLAUSIBLE_DE_KM) return null;
           out[s] = cache.distances[s];
         }
         return out;
@@ -892,10 +942,11 @@
           }
           const elements = Array.isArray(data.elements) ? data.elements : [];
           const found = {};
+          const foundCoords = {};
           for (const el of elements) {
             const elLat = Number(el.lat ?? el.center?.lat);
             const elLon = Number(el.lon ?? el.center?.lon);
-            if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
+            if (!isInGermany(elLat, elLon)) continue;
             const tags = el.tags || {};
             const dist = haversineKm(lat, lon, elLat, elLon);
             if (dist > radiusKm) continue;
@@ -903,11 +954,12 @@
               if (rule.match(tags)) {
                 if (found[store] === undefined || dist < found[store]) {
                   found[store] = Number(dist.toFixed(2));
+                  foundCoords[store] = [elLat, elLon];
                 }
               }
             }
           }
-          return found;
+          return { found, foundCoords };
         } catch (err) {
           lastErr = err && err.name === 'AbortError' ? new Error('Timeout (> 24 s)') : err;
           console.warn(`Overpass-Fehler (${endpoint}, ${radiusKm} km):`, lastErr);
@@ -918,9 +970,10 @@
 
     async function fetchNominatimFallback(lat, lon, radiusKm, rules) {
       const dLat = radiusKm / 111.32;
-      const dLon = radiusKm / (111.32 * Math.max(Math.cos(lat * Math.PI / 180), 0.2));
+      const dLon = radiusKm / (111.32 * Math.max(Math.cos((lat * Math.PI) / 180), 0.2));
       const viewbox = `${(lon - dLon).toFixed(4)},${(lat + dLat).toFixed(4)},${(lon + dLon).toFixed(4)},${(lat - dLat).toFixed(4)}`;
       const found = {};
+      const foundCoords = {};
       let reqCount = 0;
 
       for (let i = 0; i < rules.length; i++) {
@@ -941,12 +994,11 @@
           if (!Array.isArray(items)) continue;
 
           for (const item of items) {
-            // jsonv2 nutzt "category" statt "class"
             const cat = item.category || item.class;
             if (cat !== 'shop') continue;
             const elLat = Number(item.lat);
             const elLon = Number(item.lon);
-            if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
+            if (!isInGermany(elLat, elLon)) continue;
             const dist = haversineKm(lat, lon, elLat, elLon);
             if (dist > radiusKm) continue;
             const tags = {
@@ -956,6 +1008,7 @@
             if (rule.match(tags)) {
               if (found[store] === undefined || dist < found[store]) {
                 found[store] = Number(dist.toFixed(2));
+                foundCoords[store] = [elLat, elLon];
               }
             }
           }
@@ -963,13 +1016,14 @@
           if (typeof found[store] === 'number') break;
         }
       }
-      return found;
+      return { found, foundCoords };
     }
 
     async function fetchLiveStoreDistances(lat, lon, targetRadiusKm, stores) {
       const distances = {};
+      const coords = {};
       if (!stores.length) {
-        return { distances, completeForCache: false, failedStores: [] };
+        return { distances, coords, completeForCache: false, failedStores: [] };
       }
 
       const allRules = stores.map(store => ({ store, rule: getStoreRule(store) }));
@@ -983,11 +1037,12 @@
       for (const stepKm of steps) {
         if (!remaining.length) break;
         try {
-          const found = await runOverpassStep(lat, lon, stepKm, remaining);
+          const stepRes = await runOverpassStep(lat, lon, stepKm, remaining);
           overpassWorkedAtAll = true;
           for (const { store } of remaining) {
-            if (typeof found[store] === 'number') {
-              distances[store] = found[store];
+            if (typeof stepRes.found[store] === 'number') {
+              distances[store] = stepRes.found[store];
+              coords[store] = stepRes.foundCoords[store];
             }
           }
           remaining = remaining.filter(r => typeof distances[r.store] !== 'number');
@@ -1000,7 +1055,6 @@
         }
       }
 
-      // Nur wenn Overpass den kompletten Zielradius sauber geprüft hat, darf null (= sicher nicht im Umkreis) gesetzt werden.
       if (overpassCompletedFull) {
         for (const { store } of remaining) {
           distances[store] = null;
@@ -1011,12 +1065,12 @@
       const failedStores = [];
       if (remaining.length && lastErr) {
         try {
-          const fbFound = await fetchNominatimFallback(lat, lon, targetRadiusKm, remaining);
+          const fbRes = await fetchNominatimFallback(lat, lon, targetRadiusKm, remaining);
           for (const { store } of remaining) {
-            if (typeof fbFound[store] === 'number') {
-              distances[store] = fbFound[store];
+            if (typeof fbRes.found[store] === 'number') {
+              distances[store] = fbRes.found[store];
+              coords[store] = fbRes.foundCoords[store];
             } else {
-              // Nominatim liefert nur Best-Matches; fehlender Treffer blendet den Markt nicht blind aus.
               failedStores.push(store);
             }
           }
@@ -1033,7 +1087,20 @@
       }
 
       const completeForCache = overpassCompletedFull && failedStores.length === 0;
-      return { distances, completeForCache, failedStores };
+      return { distances, coords, completeForCache, failedStores };
+    }
+
+    function detectImplausibleDistances(distances, coords) {
+      const entries = Object.entries(distances).filter(([, d]) => typeof d === 'number');
+      if (!entries.length) return null;
+      const minEntry = entries.reduce((a, b) => (b[1] < a[1] ? b : a));
+      if (minEntry[1] > MAX_PLAUSIBLE_DE_KM) {
+        const [store, dist] = minEntry;
+        const c = coords[store];
+        const storeCoordStr = c ? fmtCoord(c[0], c[1]) : '?';
+        return { store, dist, storeCoordStr };
+      }
+      return null;
     }
 
     async function runRadiusCheck(forceRefresh = false) {
@@ -1045,6 +1112,7 @@
       if (!locationState) {
         osmStatus = 'idle';
         osmDistances = {};
+        osmNearestCoords = {};
         distanceSourceLabel = '';
         render();
         return;
@@ -1054,16 +1122,31 @@
       if (!uniqueStores.length) {
         osmStatus = 'ready';
         osmDistances = {};
+        osmNearestCoords = {};
         distanceSourceLabel = '';
         render();
         return;
       }
 
-      // 1. Zuerst lokal aus filialen.json berechnen (schnell, keine API-Limits)
-      const { localFound, missing } = computeLocalDistances(locationState.lat, locationState.lon, uniqueStores);
+      // 1. Lokal aus filialen.json berechnen
+      const { localFound, localCoords, missing, skipped } = computeLocalDistances(locationState.lat, locationState.lon, uniqueStores);
+      if (skipped > 0) {
+        console.warn(`${skipped} unplausible Koordinate(n) in filialen.json übersprungen.`);
+      }
       const hasLocal = Object.keys(localFound).length > 0;
       if (!missing.length) {
+        const bad = detectImplausibleDistances(localFound, localCoords);
+        if (bad) {
+          osmStatus = 'error';
+          osmDistances = {};
+          osmNearestCoords = localCoords;
+          osmErrorMsg = `Unplausible Entfernung (${fmtDist(bad.dist)}) – Standort: ${fmtCoord(locationState.lat, locationState.lon)} (${locationState.geoSource}) | ${bad.store}: ${bad.storeCoordStr}. Alle Angebote bleiben sichtbar.`;
+          setLocButtonsBusy(false);
+          render();
+          return;
+        }
         osmDistances = localFound;
+        osmNearestCoords = localCoords;
         osmStatus = 'ready';
         osmErrorMsg = '';
         distanceSourceLabel = 'Filial-Cache';
@@ -1072,21 +1155,27 @@
         return;
       }
 
-      // 2. Für Märkte, die noch nicht in filialen.json stehen, Cache bzw. Live-API fragen
+      // 2. Fehlende Märkte über Cache oder Live-API prüfen
       if (!forceRefresh) {
         const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, missing);
         if (cached) {
-          osmDistances = { ...localFound, ...cached };
-          osmStatus = 'ready';
-          osmErrorMsg = '';
-          distanceSourceLabel = hasLocal ? 'Filial-Cache + Live-Cache' : 'Live-Cache';
-          setLocButtonsBusy(false);
-          render();
-          return;
+          const merged = { ...localFound, ...cached };
+          const bad = detectImplausibleDistances(merged, localCoords);
+          if (!bad) {
+            osmDistances = merged;
+            osmNearestCoords = localCoords;
+            osmStatus = 'ready';
+            osmErrorMsg = '';
+            distanceSourceLabel = hasLocal ? 'Filial-Cache + Live-Cache' : 'Live-Cache';
+            setLocButtonsBusy(false);
+            render();
+            return;
+          }
         }
       }
 
       osmDistances = { ...localFound };
+      osmNearestCoords = { ...localCoords };
       osmStatus = 'loading';
       osmErrorMsg = '';
       distanceSourceLabel = hasLocal ? 'Filial-Cache + Live' : 'Live-Abfrage';
@@ -1096,7 +1185,18 @@
       try {
         const result = await fetchLiveStoreDistances(locationState.lat, locationState.lon, locationState.radiusKm, missing);
         if (reqId !== locationReqId) return;
-        osmDistances = { ...localFound, ...result.distances };
+        const merged = { ...localFound, ...result.distances };
+        const mergedCoords = { ...localCoords, ...result.coords };
+        const bad = detectImplausibleDistances(merged, mergedCoords);
+        if (bad) {
+          osmStatus = 'error';
+          osmDistances = {};
+          osmNearestCoords = mergedCoords;
+          osmErrorMsg = `Unplausible Entfernung (${fmtDist(bad.dist)}) – Standort: ${fmtCoord(locationState.lat, locationState.lon)} (${locationState.geoSource}) | ${bad.store}: ${bad.storeCoordStr}. Alle Angebote bleiben sichtbar.`;
+          return;
+        }
+        osmDistances = merged;
+        osmNearestCoords = mergedCoords;
         uncheckedStores = result.failedStores;
         if (result.completeForCache) {
           writeOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, result.distances);
@@ -1193,7 +1293,7 @@
           ? ` (${escapeHtml(fmtAccuracy(locationState.accuracyM))})`
           : '';
         const srcStr = distanceSourceLabel ? ` · ${escapeHtml(distanceSourceLabel)}` : '';
-        const coordTitle = `${locationState.lat.toFixed(4)}, ${locationState.lon.toFixed(4)}`;
+        const coordLine = `<div class="loc-coord-note">Koordinaten: ${escapeHtml(fmtCoord(locationState.lat, locationState.lon))} (${escapeHtml(locationState.geoSource || '-')})</div>`;
         const hiddenLine = hiddenEntries.length
           ? `<div class="loc-hidden-note">Ausgeblendet (&gt; ${locationState.radiusKm} km): ${escapeHtml(hiddenEntries.join(', '))}</div>`
           : '';
@@ -1219,12 +1319,13 @@
         }
         box.innerHTML = `
           <div class="loc-status-main">
-            <span title="${escapeHtml(coordTitle)}"><span class="loc-dot">●</span> <strong>${locationState.radiusKm} km</strong> Luftlinie um ${escapeHtml(locationState.label)}${accStr} · ${visibleCount} von ${totalCount} Märkten${srcStr}</span>
+            <span><span class="loc-dot">●</span> <strong>${locationState.radiusKm} km</strong> Luftlinie um ${escapeHtml(locationState.label)}${accStr} · ${visibleCount} von ${totalCount} Märkten${srcStr}</span>
             <span class="loc-actions">
               <button type="button" class="loc-link-btn" id="loc-toggle-btn">Alle zeigen</button>
               ${cancelBtn}
             </span>
           </div>
+          ${coordLine}
           ${warnLine}
           ${hiddenLine}
         `;
@@ -1253,6 +1354,7 @@
           locationState = null;
           osmStatus = 'idle';
           osmDistances = {};
+          osmNearestCoords = {};
           distanceSourceLabel = '';
           uncheckedStores = [];
           locMessage = '';
@@ -1579,6 +1681,7 @@
           mode: 'plz',
           plz,
           label: geo.label,
+          geoSource: geo.geoSource,
           lat: geo.lat,
           lon: geo.lon,
           accuracyM: null,
@@ -1645,6 +1748,7 @@
           mode: 'gps',
           plz,
           label,
+          geoSource: 'GPS',
           lat,
           lon,
           accuracyM,
