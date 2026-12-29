@@ -7,19 +7,22 @@
   <link rel="manifest" href="manifest.json">
   <title>Monster Deal Finder</title>
   <style>
-    :root { --bg: #0d0d0d; --card: #1a1a1a; --accent: #95d600; --text: #f0f0f0; --muted: #999; }
+    :root { --bg: #0d0d0d; --card: #1a1a1a; --accent: #95d600; --warn: #ff9f1c; --text: #f0f0f0; --muted: #999; }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; max-width: 600px; margin-inline: auto; }
     header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
     h1 { margin: 0; font-size: 1.4rem; color: var(--accent); letter-spacing: 0.5px; }
     .updated { font-size: 0.8rem; color: var(--muted); }
     input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #333; background: var(--card); color: var(--text); margin-bottom: 16px; font-size: 1rem; }
-    .card { background: var(--card); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; border-left: 4px solid #333; }
+    .card { background: var(--card); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-left: 4px solid #333; }
     .card.top-deal { border-left-color: var(--accent); background: #1c2410; }
-    .store { font-weight: 700; font-size: 1.1rem; }
-    .info { font-size: 0.85rem; color: var(--muted); margin-top: 4px; }
-    .price { font-size: 1.4rem; font-weight: 800; color: var(--accent); white-space: nowrap; margin-left: 12px; }
-    .badge { display: inline-block; background: var(--accent); color: #000; font-size: 0.7rem; font-weight: 800; padding: 2px 6px; border-radius: 4px; margin-left: 6px; vertical-align: middle; }
+    .store { font-weight: 700; font-size: 1.05rem; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .info { font-size: 0.82rem; color: var(--muted); margin-top: 5px; line-height: 1.35; }
+    .price-box { text-align: right; white-space: nowrap; }
+    .price { font-size: 1.4rem; font-weight: 800; color: var(--accent); }
+    .regular-price { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .badge { display: inline-block; background: var(--accent); color: #000; font-size: 0.68rem; font-weight: 800; padding: 2px 6px; border-radius: 4px; }
+    .app-badge { background: var(--warn); color: #000; }
     .empty { text-align: center; color: var(--muted); padding: 40px 0; }
   </style>
 </head>
@@ -55,13 +58,26 @@
       }
       list.innerHTML = deals.map(d => {
         const isTop = d.price <= 0.89;
+        const topBadge = isTop ? '<span class="badge">TOP-DEAL</span>' : '';
+        const appBadge = d.app_only ? '<span class="badge app-badge">📱 NUR MIT APP</span>' : '';
+
+        let subPrice = '';
+        if (d.app_only && d.regular_price) {
+          subPrice = `<div class="regular-price">ohne App: ${d.regular_price.toFixed(2).replace('.', ',')} €</div>`;
+        } else if (d.app_only) {
+          subPrice = `<div class="regular-price">nur mit Markt-App</div>`;
+        }
+
         return `
           <div class="card ${isTop ? 'top-deal' : ''}">
             <div>
-              <div class="store">${d.store} ${isTop ? '<span class="badge">TOP-DEAL</span>' : ''}</div>
+              <div class="store">${d.store} ${topBadge} ${appBadge}</div>
               <div class="info">${d.info}</div>
             </div>
-            <div class="price">${d.price.toFixed(2).replace('.', ',')} €</div>
+            <div class="price-box">
+              <div class="price">${d.price.toFixed(2).replace('.', ',')} €</div>
+              ${subPrice}
+            </div>
           </div>
         `;
       }).join('');
