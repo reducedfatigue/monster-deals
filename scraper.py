@@ -6,7 +6,7 @@ import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -19,17 +19,42 @@ except Exception:
 
 MEINPROSPEKT_URL = "https://www.meinprospekt.de/angebote/monster-energy"
 
+# Regionales PLZ-Raster über Deutschland (Stadt, PLZ, Breitengrad, Längengrad)
+DE_PLZ_HUBS = [
+    ("Hamburg", "20095", 53.5507515, 10.0017259),
+    ("Kiel", "24103", 54.3233, 10.1228),
+    ("Rostock", "18055", 54.0924, 12.0991),
+    ("Bremen", "28195", 53.0793, 8.8017),
+    ("Hannover", "30159", 52.3759, 9.7320),
+    ("Berlin", "10178", 52.5200, 13.4050),
+    ("Leipzig", "04109", 51.3397, 12.3731),
+    ("Dresden", "01067", 51.0504, 13.7373),
+    ("Essen", "45127", 51.4556, 7.0116),
+    ("Köln", "50667", 50.9375, 6.9603),
+    ("Frankfurt", "60311", 50.1109, 8.6821),
+    ("Saarbrücken", "66111", 49.2402, 6.9969),
+    ("Stuttgart", "70173", 48.7758, 9.1829),
+    ("Nürnberg", "90402", 49.4521, 11.0767),
+    ("München", "80331", 48.1351, 11.5820),
+    ("Kempten", "87435", 47.7267, 10.3168),
+]
+
+WATCH_TERMS = ("budni", "scottie", "didi", "durstig")
+
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
 ]
 
-# Ausreichend Luft für Denkmodelle bei gleichzeitigem Deckel gegen Endlosläufe
+# Laufzeit- & Timeout-Steuerung
+HUB_TIMEOUT_SEC = 12
+HUB_PAUSE_SEC = 0.4
+HUB_MAX_CONSECUTIVE_ERRORS = 3
 VISION_TIMEOUT_SEC = 45
 VISION_MAX_ATTEMPTS = 2
 VISION_RETRY_WAIT_SEC = 4
 VISION_MAX_CANDIDATES_PER_STORE = 3
-VISION_TOTAL_BUDGET_SEC = 210
+VISION_TOTAL_BUDGET_SEC = 180
 IMAGE_DOWNLOAD_TIMEOUT_SEC = 15
 DETAIL_PAGE_TIMEOUT_SEC = 15
 FALLBACK_TIMEOUT_SEC = 10
@@ -199,7 +224,10 @@ DATE_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 
-SINGLE_DATE_RE = re.compile(r"\bbis\s+(\d{1,2}\.\d{1,2}\.\d{2,4})", re.IGNORECASE)
+SINGLE_DATE_RE = re.compile(
+    r"\bbis\s+(?:Mo\.?|Di\.?|Mi\.?|Do\.?|Fr\.?|Sa\.?|So\.?)?\s*(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?",
+    re.IGNORECASE,
+)
 FROM_PRICE_RE = re.compile(r"\bab\s*(\d+[.,]\d{2})\s*€?", re.IGNORECASE)
 UVP_RE = re.compile(r"\b(?:uvp|statt|normalpreis|einzelpreis)\s*[:=\-]?\s*(\d+[.,]\d{2})\s*€?", re.IGNORECASE)
 
@@ -245,6 +273,20 @@ NOTE_RE = re.compile(
     r"(ab\s+\d+\s+(?:dosen|flaschen)\s+bleibt\s+der\s+einzelpreis\s+gleich\.?)",
     re.IGNORECASE,
 )
+
+
+def build_location_cookie(city: str, plz: str, lat: float, lon: float) -> str:
+    payload = json.dumps(
+        {
+            "lat": str(lat),
+            "lng": str(lon),
+            "city": city,
+            "zip": plz,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return quote(payload, safe="")
 
 
 def build_vision_prompt(store_hint: str) -> str:
@@ -525,6 +567,27 @@ def is_expired(valid_until_str, today: date) -> bool:
     return vdate < today
 
 
+def parse_single_date(text: str, today: date = None):
+    today = today or today_berlin()
+    m = SINGLE_DATE_RE.search(text or "")
+    if not m:
+        return None
+    d, mo, y_s = int(m.group(1)), int(m.group(2)), m.group(3)
+    if y_s:
+        y = int(y_s)
+        year = y + 2000 if y < 100 else y
+    else:
+        try:
+            cand = date(today.year, mo, d)
+            year = today.year + 1 if (today - cand).days > 180 else today.year
+        except ValueError:
+            return None
+    try:
+        return date(year, mo, d).strftime("%d.%m.%Y")
+    except ValueError:
+        return None
+
+
 def parse_date_range(text: str, today: date = None):
     today = today or today_berlin()
     m = DATE_RANGE_RE.search(text or "")
@@ -772,6 +835,26 @@ def parse_next_data_dict(soup: BeautifulSoup, tag_prefix: str):
     except Exception as e:
         print(f"    __NEXT_DATA__ JSON-Fehler ({tag_prefix}): {e}")
         return None
+
+
+def extract_active_location(data):
+    if data is None:
+        return None
+    stack = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        loc = node.get("location")
+        if isinstance(loc, dict) and loc.get("zip") and loc.get("city") and loc.get("lat") is not None and loc.get("lng") is not None:
+            return loc
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                stack.append(v)
+    return None
 
 
 def extract_from_next_data(data, base_url: str, folder_id: str, store: str, other_folder_ids: set, other_img_bases: set, tag_prefix: str):
@@ -1200,6 +1283,7 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
                     offer_url = urljoin(base_url, node_url) if isinstance(node_url, str) and node_url else base_url
                     found.append({
                         "store": store,
+                        "store_known": True,
                         "product": node_title[:100] or "Monster Energy 0,5 l",
                         "teaser_price": price_val,
                         "price_is_from": True,
@@ -1217,7 +1301,7 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
     return found
 
 
-def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map: dict) -> list:
+def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map: dict, verbose: bool = False) -> list:
     heading = None
     for tag in soup.find_all(["h1", "h2", "h3", "h4", "p", "div"]):
         txt = normalize_text(tag.get_text(" ", strip=True))
@@ -1227,25 +1311,41 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
 
     candidate_tags = []
     if heading:
-        print(f"Abschnitt gefunden: '{normalize_text(heading.get_text(' ', strip=True))}'")
+        if verbose:
+            print(f"Abschnitt gefunden: '{normalize_text(heading.get_text(' ', strip=True))}'")
         for el in heading.find_all_next():
             if el.name in ("h2", "h3"):
                 htxt = normalize_text(el.get_text(" ", strip=True)).lower()
                 if "monster" not in htxt or STOP_HEADING_RE.search(htxt):
-                    print(f"Abschnittsende bei Überschrift: '{htxt[:60]}'")
+                    if verbose:
+                        print(f"Abschnittsende bei Überschrift: '{htxt[:60]}'")
                     break
             if el.name in ("a", "article", "li", "div"):
                 candidate_tags.append(el)
     else:
-        print("Hinweis: Überschrift 'Angebote diese Woche' im Roh-HTML nicht gefunden – durchsuche gesamte Seite.")
+        if verbose:
+            print("Hinweis: Überschrift 'Angebote diese Woche' im Roh-HTML nicht gefunden – durchsuche gesamte Seite.")
         candidate_tags = soup.select("a, article, li, div")
 
     raw_cards = []
     for el in candidate_tags:
-        imgs = el.find_all("img")
-        if len(imgs) != 1:
+        all_imgs = el.find_all("img")
+        if not all_imgs or len(all_imgs) > 3:
             continue
-        text, alt, title, href, combined = collect_element_store_text(el, imgs[0], base_url)
+        content_imgs = [(im, pick_best_image_from_tag(im, base_url)) for im in all_imgs]
+        content_imgs = [(im, u) for im, u in content_imgs if u]
+        if len(content_imgs) != 1:
+            continue
+        main_img, img_url = content_imgs[0]
+
+        text, alt, title, href, combined = collect_element_store_text(el, main_img, base_url)
+        extra_alt = " ".join(
+            normalize_text(f"{im.get('alt') or ''} {im.get('title') or ''}")
+            for im in all_imgs if im is not main_img
+        ).strip()
+        if extra_alt:
+            combined = f"{combined} | {extra_alt}"
+
         if not (12 <= len(text) <= 340):
             continue
         if not re.search(r"\d+[.,]\d{2}", text):
@@ -1262,10 +1362,6 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
 
         stores = matched_stores(combined)
         if len(stores) > 1:
-            continue
-
-        img_url = pick_best_image_from_tag(imgs[0], base_url)
-        if not img_url:
             continue
 
         if len(stores) == 1:
@@ -1316,9 +1412,6 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
             if v_until_t:
                 v_from, v_until = v_from_t, v_until_t
 
-        if not known:
-            print(f"    Hinweis: Neuer/unbekannter Markt erkannt -> '{store_name}' (Vision prüft Logo)")
-
         cards.append({
             "store": store_name,
             "store_known": known,
@@ -1335,6 +1428,104 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         })
 
     return cards
+
+
+def fetch_meinprospekt_hub(city: str, plz: str, lat: float, lon: float) -> tuple:
+    cookie_val = build_location_cookie(city, plz, lat, lon)
+    hub_headers = {**HEADERS, "Cookie": f"location={cookie_val}"}
+    resp = requests.get(
+        MEINPROSPEKT_URL,
+        headers=hub_headers,
+        timeout=HUB_TIMEOUT_SEC,
+        allow_redirects=True,
+    )
+    if resp.status_code != 200:
+        return None, resp.url, resp.status_code
+    return decode_html(resp), resp.url, resp.status_code
+
+
+def collect_cards_across_germany(today: date) -> tuple:
+    unique_cards = {}
+    next_data_by_key = {}
+    watch_hits_total = set()
+    consecutive_errors = 0
+    hubs_ok = 0
+
+    print(f"Starte deutschlandweites PLZ-Raster ({len(DE_PLZ_HUBS)} Standorte via location-Cookie)...")
+
+    for idx, (city, plz, lat, lon) in enumerate(DE_PLZ_HUBS):
+        if idx > 0:
+            time.sleep(HUB_PAUSE_SEC)
+        try:
+            html, final_url, status_code = fetch_meinprospekt_hub(city, plz, lat, lon)
+        except Exception as exc:
+            consecutive_errors += 1
+            print(f"  Hub {plz} {city}: Fehler ({exc})")
+            if consecutive_errors >= HUB_MAX_CONSECUTIVE_ERRORS:
+                print("::warning::Zu viele aufeinanderfolgende MeinProspekt-Fehler – breche PLZ-Raster ab.")
+                break
+            continue
+
+        if not html:
+            consecutive_errors += 1
+            print(f"  Hub {plz} {city}: HTTP {status_code}")
+            if consecutive_errors >= HUB_MAX_CONSECUTIVE_ERRORS:
+                print("::warning::Zu viele aufeinanderfolgende HTTP-Fehler – breche PLZ-Raster ab.")
+                break
+            continue
+
+        consecutive_errors = 0
+        hubs_ok += 1
+
+        soup = BeautifulSoup(html, "html.parser")
+        hub_next = parse_next_data_dict(soup, f"hub-{plz}")
+        active_loc = extract_active_location(hub_next)
+        loc_info = f"{active_loc.get('zip')} {active_loc.get('city')}" if active_loc else "-"
+
+        hub_hits = [w for w in WATCH_TERMS if w in html.lower()]
+        watch_hits_total.update(hub_hits)
+
+        hub_validity = extract_meinprospekt_validity(soup, final_url, today)
+        hub_cards = extract_meinprospekt_cards(soup, final_url, hub_validity, verbose=(idx == 0))
+        if not hub_cards:
+            hub_cards = parse_json_ld_or_next(soup, final_url, hub_validity)
+
+        new_count = 0
+        for card in hub_cards:
+            fid = extract_bonial_folder_id(card.get("image_url"))
+            dedup_key = fid or strip_query(card.get("image_url") or "") or f"{card['store']}::{card.get('teaser_price')}::{card.get('url')}"
+            if dedup_key not in unique_cards:
+                card["found_in_hubs"] = [plz]
+                card["_dedup_key"] = dedup_key
+                unique_cards[dedup_key] = card
+                next_data_by_key[dedup_key] = hub_next
+                new_count += 1
+            else:
+                existing = unique_cards[dedup_key]
+                if plz not in existing["found_in_hubs"]:
+                    existing["found_in_hubs"].append(plz)
+                if not existing.get("store_known") and card.get("store_known"):
+                    existing["store"] = card["store"]
+                    existing["store_known"] = True
+                if not existing.get("valid_until") and card.get("valid_until"):
+                    existing["valid_from"] = card.get("valid_from")
+                    existing["valid_until"] = card.get("valid_until")
+                ex_main = bool(re.search(r"/main\.(?:jpg|jpeg|png|webp)(?:\?|$)", strip_query(existing.get("image_url") or "").lower()))
+                new_main = bool(re.search(r"/main\.(?:jpg|jpeg|png|webp)(?:\?|$)", strip_query(card.get("image_url") or "").lower()))
+                if new_main and not ex_main:
+                    existing["image_url"] = card["image_url"]
+                    next_data_by_key[dedup_key] = hub_next
+
+        stores_lbl = ", ".join(c["store"] for c in hub_cards) or "-"
+        watch_lbl = f" | Suchbegriffe={hub_hits}" if hub_hits else ""
+        print(f"  Hub {plz} {city} [Server-Ort: {loc_info}]: {len(hub_cards)} Karten (+{new_count} neu) | {stores_lbl}{watch_lbl}")
+
+    print(
+        f"PLZ-Raster fertig: {hubs_ok}/{len(DE_PLZ_HUBS)} Hubs OK | "
+        f"{len(unique_cards)} eindeutige Karten | "
+        f"Suchbegriffe gesamt={sorted(watch_hits_total) or 'keine'}"
+    )
+    return list(unique_cards.values()), next_data_by_key
 
 
 def get_vision_config():
@@ -1595,32 +1786,9 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
     key_status = f"gesetzt ({len(api_key)} Zeichen)" if api_key else "FEHLT"
     fallback_info = ", ".join(FALLBACK_MODELS)
     print(f"Secrets-Check: GEMINI_API_KEY={key_status} | GEMINI_MODEL={'gesetzt' if primary_model else 'FEHLT'} | Fallbacks=[{fallback_info}]")
-    print(f"Prüfe Hauptquelle: {MEINPROSPEKT_URL}")
 
     try:
-        resp = requests.get(MEINPROSPEKT_URL, headers=HEADERS, timeout=20, allow_redirects=True)
-        print(f"Status: {resp.status_code} | Länge: {len(resp.content)} Bytes | Ziel: {resp.url}")
-        if resp.status_code != 200:
-            return []
-
-        html = decode_html(resp)
-        soup = BeautifulSoup(html, "html.parser")
-        listing_next_data = parse_next_data_dict(soup, "list-json")
-        title = normalize_text(soup.title.get_text()) if soup.title else "-"
-        page_text = normalize_text(soup.get_text(" ", strip=True))
-        print(
-            f"Diagnose: Title='{title[:60]}' | "
-            f"'monster energy'={('monster energy' in page_text.lower())} | "
-            f"'__NEXT_DATA__'={listing_next_data is not None}"
-        )
-
-        validity_map = extract_meinprospekt_validity(soup, resp.url, today)
-        print(f"Gefundene Gültigkeiten: {validity_map}")
-
-        cards = extract_meinprospekt_cards(soup, resp.url, validity_map)
-        if not cards:
-            cards = parse_json_ld_or_next(soup, resp.url, validity_map)
-        print(f"Gefundene MeinProspekt-Detailkarten: {len(cards)}")
+        cards, next_data_by_key = collect_cards_across_germany(today)
 
         card_folders = {idx: extract_bonial_folder_id(c.get("image_url")) for idx, c in enumerate(cards)}
         card_img_bases = {idx: strip_query(c.get("image_url")) for idx, c in enumerate(cards) if c.get("image_url")}
@@ -1639,8 +1807,10 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             own_folder = card_folders.get(idx)
             other_folder_ids = {fid for i, fid in card_folders.items() if i != idx and fid and fid != own_folder}
             other_img_bases = {b for i, b in card_img_bases.items() if i != idx and b} | set(used_img_bases)
+            hubs = card.get("found_in_hubs") or []
+            hubs_str = f"{len(hubs)}/{len(DE_PLZ_HUBS)}" + (f" {hubs}" if len(hubs) <= 4 else "")
 
-            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {v_until} | Ordner={own_folder or '-'} | Karten-Bild={img_url}")
+            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {v_until} | Regionen={hubs_str} | Ordner={own_folder or '-'} | Karten-Bild={img_url}")
 
             ckey = strip_query(img_url)
             cached = vision_cache.get(ckey) if ckey else None
@@ -1670,9 +1840,10 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                 elif all_models_unavailable(primary_model, exhausted_models, model_failures):
                     print("    (Alle Vision-Modelle in diesem Lauf überlastet/erschöpft – behalte Detailbild.)")
                 else:
+                    card_next_data = next_data_by_key.get(card.get("_dedup_key"))
                     v_status, vision_item, fallback_img = analyze_store_candidates(
                         card,
-                        listing_next_data,
+                        card_next_data,
                         other_folder_ids,
                         other_img_bases,
                         exhausted_models,
@@ -1733,7 +1904,7 @@ def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = 
 
     v_from, v_until = parse_date_range(text, today=today)
     if not v_until:
-        v_until = first_capture(SINGLE_DATE_RE, text)
+        v_until = parse_single_date(text, today=today)
     v_until_date = parse_date_de(v_until)
     if v_until_date is None or v_until_date < today:
         return None
@@ -1830,7 +2001,10 @@ def scrape_fallback_urls(today: date, skip_stores: set) -> list:
             print(f"  HTTP {resp.status_code} ({time.monotonic() - t_fb:.1f}s)")
             if resp.status_code != 200 or "fehler" in resp.url.lower():
                 continue
-            soup = BeautifulSoup(decode_html(resp), "html.parser")
+            fb_html = decode_html(resp)
+            fb_hits = [w for w in WATCH_TERMS if w in fb_html.lower()]
+            print(f"  Text-Treffer: {fb_hits or 'keine'}")
+            soup = BeautifulSoup(fb_html, "html.parser")
             for block in soup.select("article, tr, li, div[class*='angebot'], div[class*='offer'], div[class*='card']"):
                 img = block.find("img")
                 text, alt, title, href, combined = collect_element_store_text(block, img, resp.url)
@@ -1925,7 +2099,11 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
     for item in raw_items:
         if is_expired(item.get("valid_until"), today):
             continue
-        by_store.setdefault(item["store"], []).append(item)
+        key = item["store"]
+        if key == "Unbekannter Markt":
+            uk = extract_bonial_folder_id(item.get("image_url")) or strip_query(item.get("image_url") or "")
+            key = f"{key}::{uk}"
+        by_store.setdefault(key, []).append(item)
 
     for (store, v_until), s_deal in screenshot_cache.items():
         if is_expired(v_until, today):
@@ -1942,7 +2120,7 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
         by_store.setdefault(store, []).append(s_copy)
 
     final = []
-    for store, items in by_store.items():
+    for _, items in by_store.items():
         items.sort(
             key=lambda x: (
                 x.get("_priority", 1),
@@ -1968,6 +2146,18 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
 def run_self_test():
     today = date(2026, 12, 29)
     print("=== SELBSTTEST (Stand 29.12.2026) ===")
+
+    # Cookie-Format exakt gegen Browser-Ausgabe prüfen
+    expected_cookie = "%7B%22lat%22%3A%2253.5507515%22%2C%22lng%22%3A%2210.0017259%22%2C%22city%22%3A%22Hamburg%22%2C%22zip%22%3A%2220095%22%7D"
+    assert build_location_cookie("Hamburg", "20095", 53.5507515, 10.0017259) == expected_cookie
+
+    assert extract_active_location(
+        {"props": {"location": {"lat": 53.5507515, "lng": 10.0017259, "city": "Hamburg", "zip": "20095"}}}
+    )["zip"] == "20095"
+
+    assert parse_single_date("gültig bis Sa. 02.01.", today=today) == "02.01.2027"
+    assert parse_single_date("bis 02.01.2027", today=today) == "02.01.2027"
+
     for sample in (
         "Netto Marken-Discount Monster Energy 0,77 €",
         "Netto mit dem Scottie Monster Energy 0,88 €",
@@ -2005,7 +2195,7 @@ def run_self_test():
         monster_verified=True,
     ) is None
     assert parse_fallback_text(
-        "Budni Monster Energy 0,5 l 0,99 € gültig bis 02.01.2027",
+        "Budni Monster Energy 0,5 l 0,99 € gültig bis Sa. 02.01.",
         store_hint="Budni",
         url="https://www.aktionspreis.de/angebote/budni/monster-0-5l",
         today=today,
@@ -2014,10 +2204,9 @@ def run_self_test():
     assert STOP_HEADING_RE.search("ähnliche angebote") is not None
     assert STOP_HEADING_RE.search("weitere angebote diese woche") is not None
 
-    # Modell-Sperre erst nach 2 Fehlern prüfen
     assert not all_models_unavailable("gemini-helium", set(), {"gemini-helium": 1, "gemini-3.8-flash": 1, "gemini-4-hydrogen": 1})
     assert all_models_unavailable("gemini-helium", {"gemini-4-hydrogen"}, {"gemini-helium": 2, "gemini-3.8-flash": 2})
-    print("Alle Filter- & Ausfall-Tests OK!")
+    print("Alle Cookie-, Filter- & Ausfall-Tests OK!")
 
 
 def fetch_deals():
@@ -2028,7 +2217,7 @@ def fetch_deals():
 
     t_mp = time.monotonic()
     mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store)
-    print(f"Zeit MeinProspekt + Vision: {time.monotonic() - t_mp:.1f}s")
+    print(f"Zeit MeinProspekt (16 Hubs + Vision): {time.monotonic() - t_mp:.1f}s")
 
     covered_stores = {
         i["store"] for i in mp_items if i.get("_priority", 1) >= 3
