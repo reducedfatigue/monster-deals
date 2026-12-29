@@ -64,6 +64,34 @@ BAD_IMAGE_WORDS = (
 
 BONIAL_FOLDER_RE = re.compile(r"content-media\.bonial\.biz/([0-9a-f\-]{16,})/", re.I)
 
+STOP_HEADING_RE = re.compile(
+    r"(?:ähnlich|weitere|andere|beliebt|passend|empfohl|kategorie|prospekte|häufig|faq|bewertung|info|marken|alternativ)",
+    re.IGNORECASE,
+)
+
+INACTIVE_FALLBACK_RE = re.compile(
+    r"\b(?:"
+    r"kein\s+angebot(?:\s+verf[üu]gbar)?|"
+    r"nicht\s+(?:im\s+angebot|verf[üu]gbar)|"
+    r"aktuell\s+keine?\s+angebote?|"
+    r"letzte\s+aktion|"
+    r"vor\s+\d+\s+(?:tag|tagen|woche|wochen|monat|monaten)|"
+    r"letzte\s+woche|"
+    r"vor\s+kurzem|"
+    r"abgelaufen|"
+    r"beendet|"
+    r"n[äa]chste\s+aktion|"
+    r"keine\s+prognose|"
+    r"bald\s+g[üu]ltig|"
+    r"in\s+\d+\s+tagen?\s+g[üu]ltig|"
+    r"preisverlauf|"
+    r"preisalarm|"
+    r"durchschnittspreis|"
+    r"[üu]blicher\s+aktionspreis"
+    r")\b",
+    re.IGNORECASE,
+)
+
 # Spezifische Namen zuerst, mit Wortgrenzen gegen Teilwort-Treffer
 STORE_PATTERNS = [
     (
@@ -170,7 +198,7 @@ DATE_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 
-SINGLE_DATE_RE = re.compile(r"\bbis\s+(\d{1,2}\.\d{1,2}\.(?:\d{2,4})?)", re.IGNORECASE)
+SINGLE_DATE_RE = re.compile(r"\bbis\s+(\d{1,2}\.\d{1,2}\.\d{2,4})", re.IGNORECASE)
 FROM_PRICE_RE = re.compile(r"\bab\s*(\d+[.,]\d{2})\s*€?", re.IGNORECASE)
 UVP_RE = re.compile(r"\b(?:uvp|statt|normalpreis|einzelpreis)\s*[:=\-]?\s*(\d+[.,]\d{2})\s*€?", re.IGNORECASE)
 
@@ -223,13 +251,15 @@ def build_vision_prompt(store_hint: str) -> str:
     return f"""Analysiere dieses Bild eines deutschen Supermarkt-, Drogerie-, Sonderposten- oder Getränkemarkt-Angebots für Monster Energy (Hinweis: {hint_label}).
 Gib ausschließlich ein gültiges JSON-Array mit genau 1 Objekt zurück (kein Markdown, keine Erklärungen).
 
-ZUERST prüfen (Feld "is_flyer_with_prices"):
+ZUERST prüfen (Felder "is_monster_energy" und "is_flyer_with_prices"):
+- Setze "is_monster_energy": false NUR DANN, wenn im Bild offensichtlich ein völlig anderes Produkt (z.B. Red Bull, Rockstar, Cola, Bier, Lebensmittel) und KEIN Monster Energy zu sehen ist. Sonst true.
 - Setze "is_flyer_with_prices": true NUR DANN, wenn im Bild selbst tatsächlich aufgedruckte Verkaufspreise, Prospekttext, Rabatt-Badges oder App-Preisboxen sichtbar sind.
 - Setze "is_flyer_with_prices": false, wenn das Bild nur ein freigestelltes Produktfoto / eine einzelne Dose (z.B. auf weißem oder neutralem Hintergrund) OHNE aufgedruckte Preisangaben ist.
-- Wenn "is_flyer_with_prices": false ist, MÜSSEN alle Preisfelder (pfand, uvp, single_price, price_no_app, app_name, app_price, app_discount_pct, no_app_discount_pct) zwingend null sein und tiers muss [] sein. Niemals Preise raten oder aus dem Gedächtnis ergänzen!
+- Wenn "is_monster_energy": false oder "is_flyer_with_prices": false ist, MÜSSEN alle Preisfelder (pfand, uvp, single_price, price_no_app, app_name, app_price, app_discount_pct, no_app_discount_pct) zwingend null sein und tiers muss [] sein. Niemals Preise raten oder aus dem Gedächtnis ergänzen!
 
 Schema (nutze echte ausgelesene Werte oder null; niemals Platzhalter erfinden):
 {{
+  "is_monster_energy": true,
   "is_flyer_with_prices": false,
   "detected_store": null,
   "netto_variant": null,
@@ -253,7 +283,7 @@ Regeln zur Markterkennung:
 - "detected_store": exakter Name der Handelskette laut Logo/Text im Bild (z.B. "Budni", "Didi Durstig", "Netto mit dem Scottie", "Netto Marken-Discount"), sonst null.
 - "netto_variant": NUR bei Netto-Angeboten "scottie" (gelb-schwarzer Netto mit schwarzem Scottie-Hund / Netto ApS) oder "marken-discount" (rot-gelber Netto Marken-Discount), sonst null.
 
-Regeln, wenn "is_flyer_with_prices": true ist:
+Regeln, wenn "is_monster_energy": true und "is_flyer_with_prices": true ist:
 - Jedes Element in "tiers" hat die Schlüssel: min_qty (int), price (float), liter_price (float oder null), discount_pct (positiver int oder null), savings (float oder null).
 - Hochgestellte Fußnotenziffern direkt nach Preisen weglassen (z.B. hochgestellte 2 oder 3 am Preis entfernen).
 - Wenn "versch. Sorten" oder mehrere Dosen abgebildet sind, im Feld "product" entsprechend allgemein beschreiben (z.B. mit Hinweis "versch. Sorten").
@@ -575,7 +605,6 @@ def download_best_image(image_url: str):
                 continue
             if best is None or size > best[2]:
                 best = (resp.content, mime, size, candidate_url)
-            # Wenn die Variante ohne Query bereits vollwertig ist (>= 12 KB), zweiten Abruf sparen
             if candidate_url == base_url and base_url != image_url and size >= 12000:
                 break
         except Exception as e:
@@ -1034,6 +1063,7 @@ def finalize_deal(raw: dict) -> dict:
         "valid_until": clean_str(raw.get("valid_until")),
         "image_url": clean_str(raw.get("image_url")),
         "card_image_url": clean_str(raw.get("card_image_url")),
+        "is_monster_energy": raw.get("is_monster_energy"),
         "is_flyer_with_prices": bool(raw["is_flyer_with_prices"]) if raw.get("is_flyer_with_prices") is not None else None,
         "vision_model": clean_str(raw.get("vision_model")),
         "source": clean_str(raw.get("source")) or "Web",
@@ -1091,7 +1121,7 @@ def collect_element_store_text(el, img_tag, base_url: str) -> tuple:
     href = urljoin(base_url, link_tag["href"]) if link_tag and link_tag.get("href") else ""
     slug_text = extract_retailer_slug_text(href)
     combined = " | ".join(part for part in (text, alt, title, aria, slug_text) if part)
-    return text, alt, href, combined
+    return text, alt, title, href, combined
 
 
 def extract_meinprospekt_validity(soup: BeautifulSoup, base_url: str, today: date) -> dict:
@@ -1101,7 +1131,7 @@ def extract_meinprospekt_validity(soup: BeautifulSoup, base_url: str, today: dat
         if not (15 <= len(text) <= 280):
             continue
         img = el.find("img")
-        _, _, _, combined = collect_element_store_text(el, img, base_url)
+        _, _, _, _, combined = collect_element_store_text(el, img, base_url)
         stores = matched_stores(combined)
         if len(stores) != 1:
             continue
@@ -1141,11 +1171,12 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
             if not isinstance(node, dict):
                 continue
 
-            blob = json.dumps(
-                {k: node.get(k) for k in ("name", "title", "description", "seller", "brand", "publisher", "retailer", "url") if k in node},
-                ensure_ascii=False,
-            )
-            if "monster" in blob.lower():
+            node_title = str(node.get("name") or node.get("title") or "")
+            if "monster" in node_title.lower():
+                blob = json.dumps(
+                    {k: node.get(k) for k in ("name", "title", "description", "seller", "brand", "publisher", "retailer", "url") if k in node},
+                    ensure_ascii=False,
+                )
                 store = canonical_store(blob)
                 img = node.get("image") or node.get("imageUrl") or node.get("thumbnail")
                 if isinstance(img, list) and img:
@@ -1168,7 +1199,7 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
                     offer_url = urljoin(base_url, node_url) if isinstance(node_url, str) and node_url else base_url
                     found.append({
                         "store": store,
-                        "product": str(node.get("name") or node.get("title") or "Monster Energy 0,5 l")[:100],
+                        "product": node_title[:100] or "Monster Energy 0,5 l",
                         "teaser_price": price_val,
                         "price_is_from": True,
                         "valid_from": v_from,
@@ -1198,8 +1229,9 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         print(f"Abschnitt gefunden: '{normalize_text(heading.get_text(' ', strip=True))}'")
         for el in heading.find_all_next():
             if el.name in ("h2", "h3"):
-                htxt = el.get_text(" ", strip=True).lower()
-                if "monster" not in htxt and "angebot" not in htxt:
+                htxt = normalize_text(el.get_text(" ", strip=True)).lower()
+                if "monster" not in htxt or STOP_HEADING_RE.search(htxt):
+                    print(f"Abschnittsende bei Überschrift: '{htxt[:60]}'")
                     break
             if el.name in ("a", "article", "li", "div"):
                 candidate_tags.append(el)
@@ -1212,10 +1244,20 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         imgs = el.find_all("img")
         if len(imgs) != 1:
             continue
-        text, alt, href, combined = collect_element_store_text(el, imgs[0], base_url)
+        text, alt, title, href, combined = collect_element_store_text(el, imgs[0], base_url)
         if not (12 <= len(text) <= 340):
             continue
         if not re.search(r"\d+[.,]\d{2}", text):
+            continue
+
+        # Muss sich konkret auf Monster Energy beziehen (nicht auf andere Produkte aus Nachbarabschnitten)
+        visible_text_low = f"{text} {alt} {title}".lower()
+        href_path_low = urlsplit(href).path.lower() if href else ""
+        offer_has_monster = (
+            "monster" in visible_text_low
+            or (bool(href) and strip_query(href) != strip_query(base_url) and "monster" in href_path_low)
+        )
+        if not offer_has_monster:
             continue
 
         stores = matched_stores(combined)
@@ -1231,9 +1273,6 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
             known = True
         else:
             if not heading or not href:
-                continue
-            low_comb = combined.lower()
-            if "monster" not in low_comb and not re.search(r"/filialen/|/prospekt|/angebot", href.lower()):
                 continue
             store_name = guess_unknown_store_name(alt, href) or "Unbekannter Markt"
             known = False
@@ -1367,7 +1406,7 @@ def analyze_single_image_with_gemini(
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req_timeout = max(5, min(VISION_TIMEOUT_SEC, int(remaining_sec)))
 
-        for attempt in range(1, VISION_MAX_ATTEMPTS + 1):
+        for _ in range(VISION_MAX_ATTEMPTS):
             t_call = time.monotonic()
             try:
                 print(f"      Sende an {label} (Timeout {req_timeout}s)...")
@@ -1400,6 +1439,10 @@ def analyze_single_image_with_gemini(
                     return "packshot", None
 
                 item = items[0]
+                if item.get("is_monster_energy") is False:
+                    print(f"      {label} ({elapsed:.1f}s): Bild zeigt KEIN Monster Energy -> verwerfe Bild.")
+                    return "not_monster", None
+
                 is_flyer = item.get("is_flyer_with_prices")
                 has_price_info = (
                     bool(item.get("tiers"))
@@ -1419,6 +1462,7 @@ def analyze_single_image_with_gemini(
                 item["valid_from"] = valid_from
                 item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
                 item["image_url"] = chosen_url
+                item["is_monster_energy"] = True
                 item["is_flyer_with_prices"] = True
                 item["vision_model"] = "primary" if model == primary_model else model
                 item["source"] = "MeinProspekt (Vision)"
@@ -1472,6 +1516,7 @@ def analyze_store_candidates(
     best_fallback_url = card.get("image_url")
     best_fallback_set = False
     vision_calls = 0
+    saw_not_monster = False
 
     for score, cand_url, lbl in candidates:
         if vision_calls >= VISION_MAX_CANDIDATES_PER_STORE:
@@ -1512,16 +1557,22 @@ def analyze_store_candidates(
         if status == "ok" and item:
             if card_img_base:
                 item["card_image_url"] = card_img_base
-            return item, chosen_url
+            return "ok", item, chosen_url
+        if status == "not_monster":
+            saw_not_monster = True
+            continue
         if status in ("error", "fatal", "budget"):
             if status == "budget":
                 print(f"::warning::Vision-Zeitbudget für {store} erreicht – bestes eigenes Bild wird hinterlegt.")
             else:
                 print(f"::warning::Vision-Analyse für {store} abgebrochen (API-Fehler/Timeout) – bestes eigenes Bild wird hinterlegt.")
-            return None, best_fallback_url
+            return status, None, best_fallback_url
+
+    if saw_not_monster:
+        return "not_monster", None, None
 
     print(f"::warning::Kein Prospektbild mit lesbaren Preisen für {store} unter den geprüften Kandidaten gefunden.")
-    return None, best_fallback_url
+    return "no_flyer", None, best_fallback_url
 
 
 def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
@@ -1604,7 +1655,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                 elif all_models_unavailable(primary_model, exhausted_models, unavailable_models):
                     print("    (Alle Vision-Modelle in diesem Lauf überlastet/erschöpft – behalte Detailbild.)")
                 else:
-                    vision_item, fallback_img = analyze_store_candidates(
+                    v_status, vision_item, fallback_img = analyze_store_candidates(
                         card,
                         listing_next_data,
                         other_folder_ids,
@@ -1613,12 +1664,15 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                         unavailable_models,
                         vision_deadline,
                     )
-                    if vision_item:
+                    if v_status == "ok" and vision_item:
                         vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
                         vision_item["_priority"] = 4
                         if vision_item.get("image_url"):
                             used_img_bases.add(strip_query(vision_item["image_url"]))
                         results.append(vision_item)
+                        continue
+                    if v_status == "not_monster":
+                        print(f"    -> Karte '{store}' verworfen (kein Monster Energy im Bild).")
                         continue
                     if fallback_img and not is_foreign_image(fallback_img, other_folder_ids, other_img_bases):
                         card["image_url"] = fallback_img
@@ -1645,21 +1699,33 @@ def clean_units_and_dates(text: str) -> str:
     return t
 
 
-def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = None):
+def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = None, monster_verified=None):
     today = today or today_berlin()
     text = normalize_text(raw_text)
     if not (10 <= len(text) <= 450):
         return None
-    if "monster" not in text.lower() and (not url or "monster" not in url.lower()):
+    if INACTIVE_FALLBACK_RE.search(text):
         return None
+
+    # Monster muss im Block selbst stehen (nicht nur in der allgemeinen Seiten-URL!)
+    if monster_verified is False:
+        return None
+    if monster_verified is None and "monster" not in text.lower():
+        return None
+
     store = store_hint or canonical_store(text)
     if not store:
         return None
 
+    # Strenge Gültigkeitsprüfung: ohne konkretes Ablaufdatum >= heute kein Fallback-Treffer
     v_from, v_until = parse_date_range(text, today=today)
     if not v_until:
         v_until = first_capture(SINGLE_DATE_RE, text)
-    if is_expired(v_until, today):
+    v_until_date = parse_date_de(v_until)
+    if v_until_date is None or v_until_date < today:
+        return None
+    v_from_date = parse_date_de(v_from)
+    if v_from_date is not None and v_from_date > today:
         return None
 
     no_units = clean_units_and_dates(text)
@@ -1754,14 +1820,29 @@ def scrape_fallback_urls(today: date, skip_stores: set) -> list:
             soup = BeautifulSoup(decode_html(resp), "html.parser")
             for block in soup.select("article, tr, li, div[class*='angebot'], div[class*='offer'], div[class*='card']"):
                 img = block.find("img")
-                text, _, href, combined = collect_element_store_text(block, img, resp.url)
+                text, alt, title, href, combined = collect_element_store_text(block, img, resp.url)
+                visible_low = f"{text} {alt} {title}".lower()
+                href_path_low = urlsplit(href).path.lower() if href else ""
+                monster_ok = (
+                    "monster" in visible_low
+                    or (bool(href) and strip_query(href) != strip_query(resp.url) and "monster" in href_path_low)
+                )
+                if not monster_ok:
+                    continue
+
                 stores = matched_stores(combined)
                 if len(stores) != 1:
                     continue
                 hint = stores[0]
                 if hint in skip_stores:
                     continue
-                item = parse_fallback_text(text, store_hint=hint, url=href or resp.url, today=today)
+                item = parse_fallback_text(
+                    text,
+                    store_hint=hint,
+                    url=href or resp.url,
+                    today=today,
+                    monster_verified=monster_ok,
+                )
                 if item:
                     found.append(item)
         except Exception as e:
@@ -1796,6 +1877,8 @@ def load_active_cached(today: date):
         for d in deals:
             v_until = d.get("valid_until")
             if not v_until or is_expired(v_until, today):
+                continue
+            if d.get("is_monster_energy") is False:
                 continue
             src = d.get("source") or ""
             vm = (d.get("vision_model") or "").lower()
@@ -1875,30 +1958,50 @@ def run_self_test():
     for sample in (
         "Netto Marken-Discount Monster Energy 0,77 €",
         "Netto mit dem Scottie Monster Energy 0,88 €",
-        "Netto (schwarz) Monster Energy 0,88 €",
-        "Netto Monster Energy 0,88 €",
         "Budni Monster Energy 0,99 €",
-        "Didi Durstig Monster Energy 0,88 €",
         "Didi's Durstig Monster Energy 0,88 €",
-        "NP-Markt Monster Energy 0,95 €",
-        "dm Monster Energy 1,19 €",
-        "Schnittpreis Nettopreis Monster",
-        "Netto | netto marken discount",
     ):
         print(f"  {sample!r} -> {matched_stores(sample)}")
 
-    print("Slug-Test:", extract_retailer_slug_text("https://www.meinprospekt.de/filialen/netto-mit-dem-scottie-berlin/12345"))
-    print("Vision-Netto-Test:", resolve_vision_store("Netto", {"netto_variant": "scottie"}))
-    print("Literpreis-Filter:", strip_liter_prices("V-Markt Monster 0,88 € (1 l = 1.76)"))
-    fin_test = finalize_deal({
-        "store": "Budni",
-        "price_no_app": 0.99,
-        "image_url": "https://content-media.bonial.biz/abc/main.jpg",
-        "card_image_url": "https://content-media.bonial.biz/abc/thumb.jpg",
-    })
-    print("Cache-Key-Test (card_image_url):", fin_test.get("card_image_url"))
-    for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
-        print(s, "->", parse_date_range(s, today=today))
+    # Sicherstellen, dass Schein-Angebote auf Fallback-Seiten blockiert werden
+    assert parse_fallback_text(
+        "REWE letzte Aktion 0,99 € letzte Woche. kein Angebot verfügbar.",
+        store_hint="REWE",
+        url="https://www.aktionspreis.de/angebote/rewe/monster-0-5l",
+        today=today,
+        monster_verified=True,
+    ) is None, "REWE 'letzte Aktion' darf nicht durchrutschen"
+    assert parse_fallback_text(
+        "EDEKA in 3 Tagen gültig, bis 01.01.2027. 0,99 € bald gültig.",
+        store_hint="EDEKA",
+        url="https://www.aktionspreis.de/angebote/edeka/monster-0-5l",
+        today=today,
+        monster_verified=True,
+    ) is None, "EDEKA 'bald gültig' darf nicht durchrutschen"
+    assert parse_fallback_text(
+        "E-Center Red Bull Energy Drink 0,99 € gültig bis 02.01.2027",
+        store_hint="E-Center",
+        url="https://www.aktionspreis.de/angebote/monster-energy-0-5l",
+        today=today,
+        monster_verified=False,
+    ) is None, "Nicht-Monster darf nicht durchrutschen"
+    assert parse_fallback_text(
+        "REWE Monster Energy 0,5 l 0,99 €",
+        store_hint="REWE",
+        url="https://www.supermarktcheck.de/suche/?q=Monster+Energy",
+        today=today,
+        monster_verified=True,
+    ) is None, "Ohne Ablaufdatum darf nicht durchrutschen"
+    assert parse_fallback_text(
+        "Budni Monster Energy 0,5 l 0,99 € gültig bis 02.01.2027",
+        store_hint="Budni",
+        url="https://www.aktionspreis.de/angebote/budni/monster-0-5l",
+        today=today,
+        monster_verified=True,
+    ) is not None, "Gültiges Angebot mit Datum muss durchgehen"
+    assert STOP_HEADING_RE.search("ähnliche angebote") is not None
+    assert STOP_HEADING_RE.search("weitere angebote diese woche") is not None
+    print("Alle Schein-Angebote-Filter OK!")
 
 
 def fetch_deals():
