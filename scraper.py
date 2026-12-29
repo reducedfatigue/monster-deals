@@ -24,6 +24,15 @@ FALLBACK_MODELS = [
     "gemini-4-hydrogen",
 ]
 
+# Laufzeit-Begrenzungen, damit GitHub Actions nicht über Minuten hängenbleibt
+VISION_TIMEOUT_SEC = 25
+VISION_MAX_ATTEMPTS = 1
+VISION_MAX_CANDIDATES_PER_STORE = 2
+VISION_TOTAL_BUDGET_SEC = 110
+IMAGE_DOWNLOAD_TIMEOUT_SEC = 10
+DETAIL_PAGE_TIMEOUT_SEC = 10
+FALLBACK_TIMEOUT_SEC = 10
+
 FALLBACK_URLS = [
     "https://www.aktionspreis.de/angebote/monster-energy-0-5l",
     "https://www.aktionspreis.de/angebote/monster-energy-zero-0-5l",
@@ -72,7 +81,7 @@ STORE_PATTERNS = [
     ("Aldi Nord", re.compile(r"(?i:(?<![a-zäöüß])aldi[-\s]+nord(?![a-zäöüß]))")),
     ("Aldi Süd", re.compile(r"(?i:(?<![a-zäöüß])aldi[-\s]+s[üu]d(?![a-zäöüß]))")),
     ("Budni", re.compile(r"(?i:(?<![a-zäöüß])(?:iwan\s+)?budni(?:kowsky)?(?![a-zäöüß]))")),
-    ("Didi Durstig", re.compile(r"(?i:(?<![a-zäöüß])didi[-\s]*durstig(?![a-zäöüß]))")),
+    ("Didi Durstig", re.compile(r"(?i:(?<![a-zäöüß])didi['’´`]?s?[-\s]*durstig(?![a-zäöüß]))")),
     ("Dursty", re.compile(r"(?i:(?<![a-zäöüß])dursty(?![a-zäöüß]))")),
     ("Getränke Hoffmann", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*hoffmann(?![a-zäöüß]))")),
     ("Getränke Ahlers", re.compile(r"(?i:(?<![a-zäöüß])getr[äa]nke[-\s]*ahlers(?![a-zäöüß]))")),
@@ -554,7 +563,7 @@ def download_best_image(image_url: str):
     best = None
     for candidate_url in urls_to_try:
         try:
-            resp = requests.get(candidate_url, headers=IMAGE_HEADERS, timeout=25)
+            resp = requests.get(candidate_url, headers=IMAGE_HEADERS, timeout=IMAGE_DOWNLOAD_TIMEOUT_SEC)
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             size = len(resp.content)
             label = "ohne Query" if candidate_url == base_url and base_url != image_url else "Original"
@@ -566,6 +575,9 @@ def download_best_image(image_url: str):
                 continue
             if best is None or size > best[2]:
                 best = (resp.content, mime, size, candidate_url)
+            # Wenn die Variante ohne Query bereits vollwertig ist (>= 12 KB), zweiten Abruf sparen
+            if candidate_url == base_url and base_url != image_url and size >= 12000:
+                break
         except Exception as e:
             print(f"      Bild-Fehler ({candidate_url}): {e}")
 
@@ -716,17 +728,24 @@ def is_single_offer_node(node: dict, blob: str, folder_id: str, other_folder_ids
     return True
 
 
-def extract_from_next_data(soup: BeautifulSoup, base_url: str, folder_id: str, store: str, other_folder_ids: set, other_img_bases: set, tag_prefix: str):
+def parse_next_data_dict(soup: BeautifulSoup, tag_prefix: str):
+    if soup is None:
+        return None
     script = soup.find("script", id="__NEXT_DATA__")
     if not script:
-        return [], []
+        return None
     raw = script.string or script.get_text()
     if not raw:
-        return [], []
+        return None
     try:
-        data = json.loads(raw)
+        return json.loads(raw)
     except Exception as e:
         print(f"    __NEXT_DATA__ JSON-Fehler ({tag_prefix}): {e}")
+        return None
+
+
+def extract_from_next_data(data, base_url: str, folder_id: str, store: str, other_folder_ids: set, other_img_bases: set, tag_prefix: str):
+    if data is None:
         return [], []
 
     matched_nodes = []
@@ -778,7 +797,7 @@ def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str, other_
 
     try:
         print(f"    Prüfe Detailseite: {offer_url}")
-        resp = requests.get(offer_url, headers=HEADERS, timeout=15, allow_redirects=True)
+        resp = requests.get(offer_url, headers=HEADERS, timeout=DETAIL_PAGE_TIMEOUT_SEC, allow_redirects=True)
         print(f"    Detailseite HTTP {resp.status_code} | {len(resp.content)} Bytes")
         if resp.status_code != 200:
             return [], []
@@ -801,8 +820,9 @@ def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str, other_
                 if extract_bonial_folder_id(best) == folder_id:
                     imgs.append(("detail-img", best))
 
+        detail_data = parse_next_data_dict(soup, "detail-json")
         json_imgs, hints = extract_from_next_data(
-            soup, resp.url, folder_id, store, other_folder_ids, other_img_bases, "detail-json"
+            detail_data, resp.url, folder_id, store, other_folder_ids, other_img_bases, "detail-json"
         )
         imgs.extend(json_imgs)
 
@@ -847,7 +867,7 @@ def score_image_candidate(url: str, label: str, folder_id: str) -> int:
     return score
 
 
-def build_image_candidates(card: dict, listing_soup: BeautifulSoup, other_folder_ids: set, other_img_bases: set) -> list:
+def build_image_candidates(card: dict, listing_next_data, other_folder_ids: set, other_img_bases: set) -> list:
     card_url = card.get("image_url")
     store = card["store"]
     folder_id = extract_bonial_folder_id(card_url)
@@ -858,9 +878,9 @@ def build_image_candidates(card: dict, listing_soup: BeautifulSoup, other_folder
             raw_list.append(("bonial-main", sib))
         raw_list.append(("card-img", card_url))
 
-    if listing_soup is not None:
+    if listing_next_data is not None:
         l_imgs, l_hints = extract_from_next_data(
-            listing_soup, MEINPROSPEKT_URL, folder_id, store, other_folder_ids, other_img_bases, "list-json"
+            listing_next_data, MEINPROSPEKT_URL, folder_id, store, other_folder_ids, other_img_bases, "list-json"
         )
         raw_list.extend(l_imgs)
         if l_hints:
@@ -1013,6 +1033,7 @@ def finalize_deal(raw: dict) -> dict:
         "valid_from": clean_str(raw.get("valid_from")),
         "valid_until": clean_str(raw.get("valid_until")),
         "image_url": clean_str(raw.get("image_url")),
+        "card_image_url": clean_str(raw.get("card_image_url")),
         "is_flyer_with_prices": bool(raw["is_flyer_with_prices"]) if raw.get("is_flyer_with_prices") is not None else None,
         "vision_model": clean_str(raw.get("vision_model")),
         "source": clean_str(raw.get("source")) or "Web",
@@ -1209,7 +1230,6 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
             store_name = stores[0]
             known = True
         else:
-            # Unbekannte regionale Kette im Monster-Abschnitt nicht stillschweigend verlieren
             if not heading or not href:
                 continue
             low_comb = combined.lower()
@@ -1293,11 +1313,27 @@ def get_vision_models(primary_model: str) -> list:
     return models
 
 
+def all_models_unavailable(primary_model: str, exhausted_models: set, unavailable_models: set) -> bool:
+    blocked = exhausted_models | unavailable_models
+    models = get_vision_models(primary_model)
+    return not models or all(m in blocked for m in models)
+
+
 def model_log_label(model_name: str, primary_model: str) -> str:
     return "GEMINI_MODEL (Secret)" if model_name == primary_model else model_name
 
 
-def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: str, store_hint: str, valid_from, valid_until, exhausted_models: set):
+def analyze_single_image_with_gemini(
+    raw_bytes: bytes,
+    mime: str,
+    chosen_url: str,
+    store_hint: str,
+    valid_from,
+    valid_until,
+    exhausted_models: set,
+    unavailable_models: set,
+    vision_deadline: float,
+):
     api_key, primary_model = get_vision_config()
     if not api_key or not primary_model:
         return "error", None
@@ -1314,44 +1350,53 @@ def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: st
     }
 
     models_to_try = get_vision_models(primary_model)
-    for idx, model in enumerate(models_to_try):
+    for model in models_to_try:
+        remaining_sec = vision_deadline - time.monotonic()
+        if remaining_sec <= 1:
+            print("      Vision-Zeitbudget für diesen Lauf erreicht – breche ab.")
+            return "budget", None
+
         label = model_log_label(model, primary_model)
         if model in exhausted_models:
             print(f"      Überspringe {label} (Kontingent in diesem Lauf erschöpft).")
             continue
+        if model in unavailable_models:
+            print(f"      Überspringe {label} (in diesem Lauf bereits überlastet/Timeout).")
+            continue
 
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        max_attempts = 2 if idx == 0 else 1
+        req_timeout = max(5, min(VISION_TIMEOUT_SEC, int(remaining_sec)))
 
-        for attempt in range(1, max_attempts + 1):
+        for attempt in range(1, VISION_MAX_ATTEMPTS + 1):
+            t_call = time.monotonic()
             try:
-                print(f"      Sende an {label} (Versuch {attempt}/{max_attempts})...")
+                print(f"      Sende an {label} (Timeout {req_timeout}s)...")
                 resp = requests.post(
                     endpoint,
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                     json=payload,
-                    timeout=50,
+                    timeout=req_timeout,
                 )
             except requests.exceptions.Timeout:
-                print(f"      Timeout (50s) bei {label} -> wechsle auf nächstes Modell.")
+                print(f"      Timeout ({req_timeout}s) bei {label} -> überspringe Modell für den Rest des Laufs.")
+                unavailable_models.add(model)
                 break
             except requests.exceptions.RequestException as e:
                 print(f"      Verbindungsfehler bei {label}: {e}")
-                if attempt < max_attempts:
-                    time.sleep(5)
-                    continue
+                unavailable_models.add(model)
                 break
 
+            elapsed = time.monotonic() - t_call
             if resp.status_code == 200:
                 try:
                     raw_text = extract_gemini_text(resp.json())
                     items = parse_gemini_json(raw_text)
                 except Exception as je:
-                    print(f"      JSON-Fehler bei {label}: {je}")
+                    print(f"      JSON-Fehler bei {label} nach {elapsed:.1f}s: {je}")
                     break
 
                 if not items:
-                    print(f"      {label} gab [] zurück.")
+                    print(f"      {label} gab [] zurück ({elapsed:.1f}s).")
                     return "packshot", None
 
                 item = items[0]
@@ -1365,7 +1410,7 @@ def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: st
 
                 if is_flyer is False or not has_price_info:
                     print(
-                        f"      {label}: Bild ist kein Prospekt mit sichtbaren Preisen "
+                        f"      {label} ({elapsed:.1f}s): kein Prospekt mit sichtbaren Preisen "
                         f"(is_flyer_with_prices={is_flyer}, preise={has_price_info}) -> teste nächsten Kandidaten."
                     )
                     return "packshot", None
@@ -1378,7 +1423,7 @@ def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: st
                 item["vision_model"] = "primary" if model == primary_model else model
                 item["source"] = "MeinProspekt (Vision)"
                 print(
-                    f"      Vision-Erfolg mit {label} ({item['store']}): "
+                    f"      Vision-Erfolg mit {label} in {elapsed:.1f}s ({item['store']}): "
                     f"tiers={len(item.get('tiers') or [])} | "
                     f"app={item.get('app_price')} ({item.get('app_name')}) | "
                     f"ohne_app={item.get('price_no_app')} | uvp={item.get('uvp')}"
@@ -1387,7 +1432,7 @@ def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: st
 
             if resp.status_code == 429:
                 err_preview = " ".join(resp.text.split())[:800]
-                print(f"      API-Fehler 429 bei {label}: {err_preview}")
+                print(f"      API-Fehler 429 bei {label} ({elapsed:.1f}s): {err_preview}")
                 print(f"::warning::Kontingent erschöpft (HTTP 429) bei {label} -> wechsle auf nächstes Modell.")
                 exhausted_models.add(model)
                 break
@@ -1398,30 +1443,41 @@ def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: st
                 print(f"::warning::API-Key abgelehnt (HTTP {resp.status_code}) – bitte GEMINI_API_KEY prüfen.")
                 return "fatal", None
 
-            if resp.status_code in (500, 503, 504) and attempt < max_attempts:
+            if resp.status_code in (404, 500, 502, 503, 504):
                 err_preview = " ".join(resp.text.split())[:350]
-                print(f"      API-Fehler {resp.status_code} bei {label}: {err_preview}")
-                print("      Überlastung – warte 10 Sekunden für zweiten Versuch...")
-                time.sleep(10)
-                continue
+                print(f"      API-Fehler {resp.status_code} bei {label} ({elapsed:.1f}s): {err_preview}")
+                unavailable_models.add(model)
+                break
 
             err_preview = " ".join(resp.text.split())[:500]
-            print(f"      API-Fehler {resp.status_code} bei {label}: {err_preview}")
+            print(f"      API-Fehler {resp.status_code} bei {label} ({elapsed:.1f}s): {err_preview}")
             break
 
     return "error", None
 
 
-def analyze_store_candidates(card: dict, listing_soup: BeautifulSoup, other_folder_ids: set, other_img_bases: set, exhausted_models: set):
+def analyze_store_candidates(
+    card: dict,
+    listing_next_data,
+    other_folder_ids: set,
+    other_img_bases: set,
+    exhausted_models: set,
+    unavailable_models: set,
+    vision_deadline: float,
+):
     store = card["store"]
-    candidates = build_image_candidates(card, listing_soup, other_folder_ids, other_img_bases)
+    card_img_base = strip_query(card.get("image_url") or "")
+    candidates = build_image_candidates(card, listing_next_data, other_folder_ids, other_img_bases)
     seen_hashes = set()
     best_fallback_url = card.get("image_url")
     best_fallback_set = False
     vision_calls = 0
 
     for score, cand_url, lbl in candidates:
-        if vision_calls >= 3:
+        if vision_calls >= VISION_MAX_CANDIDATES_PER_STORE:
+            break
+        if time.monotonic() >= vision_deadline:
+            print(f"::warning::Vision-Zeitbudget erreicht – {store} wird beim nächsten Lauf geprüft.")
             break
         if is_foreign_image(cand_url, other_folder_ids, other_img_bases):
             continue
@@ -1450,14 +1506,21 @@ def analyze_store_candidates(card: dict, listing_soup: BeautifulSoup, other_fold
             card.get("valid_from"),
             card.get("valid_until"),
             exhausted_models,
+            unavailable_models,
+            vision_deadline,
         )
         if status == "ok" and item:
+            if card_img_base:
+                item["card_image_url"] = card_img_base
             return item, chosen_url
-        if status in ("error", "fatal"):
-            print(f"::warning::Vision-Analyse für {store} abgebrochen (API-Fehler/Timeout) – bestes eigenes Bild wird hinterlegt.")
+        if status in ("error", "fatal", "budget"):
+            if status == "budget":
+                print(f"::warning::Vision-Zeitbudget für {store} erreicht – bestes eigenes Bild wird hinterlegt.")
+            else:
+                print(f"::warning::Vision-Analyse für {store} abgebrochen (API-Fehler/Timeout) – bestes eigenes Bild wird hinterlegt.")
             return None, best_fallback_url
 
-    print(f"::warning::Kein Prospektbild mit lesbaren Preisen für {store} unter den eigenen Kandidaten gefunden.")
+    print(f"::warning::Kein Prospektbild mit lesbaren Preisen für {store} unter den geprüften Kandidaten gefunden.")
     return None, best_fallback_url
 
 
@@ -1476,12 +1539,13 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
 
         html = decode_html(resp)
         soup = BeautifulSoup(html, "html.parser")
+        listing_next_data = parse_next_data_dict(soup, "list-json")
         title = normalize_text(soup.title.get_text()) if soup.title else "-"
         page_text = normalize_text(soup.get_text(" ", strip=True))
         print(
             f"Diagnose: Title='{title[:60]}' | "
             f"'monster energy'={('monster energy' in page_text.lower())} | "
-            f"'__NEXT_DATA__'={bool(soup.find('script', id='__NEXT_DATA__'))}"
+            f"'__NEXT_DATA__'={listing_next_data is not None}"
         )
 
         validity_map = extract_meinprospekt_validity(soup, resp.url, today)
@@ -1492,13 +1556,14 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             cards = parse_json_ld_or_next(soup, resp.url, validity_map)
         print(f"Gefundene MeinProspekt-Detailkarten: {len(cards)}")
 
-        # Isolation per Karten-Index statt nur per Name (wichtig bei zwei verschiedenen Netto-Karten)
         card_folders = {idx: extract_bonial_folder_id(c.get("image_url")) for idx, c in enumerate(cards)}
         card_img_bases = {idx: strip_query(c.get("image_url")) for idx, c in enumerate(cards) if c.get("image_url")}
         used_img_bases = set()
 
         has_vision = bool(api_key and primary_model)
         exhausted_models = set()
+        unavailable_models = set()
+        vision_deadline = time.monotonic() + VISION_TOTAL_BUDGET_SEC
         results = []
 
         for idx, card in enumerate(cards):
@@ -1524,6 +1589,8 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                 cached_copy["valid_from"] = card.get("valid_from") or cached_copy.get("valid_from")
                 cached_copy["valid_until"] = v_until or cached_copy.get("valid_until")
                 cached_copy["url"] = card.get("url") or MEINPROSPEKT_URL
+                if ckey and not cached_copy.get("card_image_url"):
+                    cached_copy["card_image_url"] = ckey
                 cached_copy["_priority"] = 4
                 if cached_copy.get("image_url"):
                     used_img_bases.add(strip_query(cached_copy["image_url"]))
@@ -1532,20 +1599,29 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                 continue
 
             if has_vision:
-                if idx > 0:
-                    time.sleep(1)
-                vision_item, fallback_img = analyze_store_candidates(
-                    card, soup, other_folder_ids, other_img_bases, exhausted_models
-                )
-                if vision_item:
-                    vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
-                    vision_item["_priority"] = 4
-                    if vision_item.get("image_url"):
-                        used_img_bases.add(strip_query(vision_item["image_url"]))
-                    results.append(vision_item)
-                    continue
-                if fallback_img and not is_foreign_image(fallback_img, other_folder_ids, other_img_bases):
-                    card["image_url"] = fallback_img
+                if time.monotonic() >= vision_deadline:
+                    print("    (Vision-Zeitbudget aufgebraucht – behalte Detailbild für nächsten Lauf.)")
+                elif all_models_unavailable(primary_model, exhausted_models, unavailable_models):
+                    print("    (Alle Vision-Modelle in diesem Lauf überlastet/erschöpft – behalte Detailbild.)")
+                else:
+                    vision_item, fallback_img = analyze_store_candidates(
+                        card,
+                        listing_next_data,
+                        other_folder_ids,
+                        other_img_bases,
+                        exhausted_models,
+                        unavailable_models,
+                        vision_deadline,
+                    )
+                    if vision_item:
+                        vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
+                        vision_item["_priority"] = 4
+                        if vision_item.get("image_url"):
+                            used_img_bases.add(strip_query(vision_item["image_url"]))
+                        results.append(vision_item)
+                        continue
+                    if fallback_img and not is_foreign_image(fallback_img, other_folder_ids, other_img_bases):
+                        card["image_url"] = fallback_img
 
             if card.get("image_url"):
                 used_img_bases.add(strip_query(card["image_url"]))
@@ -1668,9 +1744,11 @@ def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = 
 def scrape_fallback_urls(today: date, skip_stores: set) -> list:
     found = []
     for url in FALLBACK_URLS:
+        t_fb = time.monotonic()
         try:
             print(f"Fallback-Quelle: {url}")
-            resp = requests.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
+            resp = requests.get(url, headers=HEADERS, timeout=FALLBACK_TIMEOUT_SEC, allow_redirects=True)
+            print(f"  HTTP {resp.status_code} ({time.monotonic() - t_fb:.1f}s)")
             if resp.status_code != 200 or "fehler" in resp.url.lower():
                 continue
             soup = BeautifulSoup(decode_html(resp), "html.parser")
@@ -1687,7 +1765,7 @@ def scrape_fallback_urls(today: date, skip_stores: set) -> list:
                 if item:
                     found.append(item)
         except Exception as e:
-            print(f"Fallback-Fehler ({url}): {e}")
+            print(f"Fallback-Fehler ({url}, {time.monotonic() - t_fb:.1f}s): {e}")
     return found
 
 
@@ -1704,8 +1782,12 @@ def load_active_cached(today: date):
 
         img_counts = {}
         for d in deals:
-            b = strip_query(d.get("image_url") or "")
-            if b:
+            seen_bases = {
+                strip_query(d.get("image_url") or ""),
+                strip_query(d.get("card_image_url") or ""),
+            }
+            seen_bases.discard("")
+            for b in seen_bases:
                 img_counts[b] = img_counts.get(b, 0) + 1
         tainted_imgs = {b for b, cnt in img_counts.items() if cnt > 1}
         if tainted_imgs:
@@ -1719,6 +1801,7 @@ def load_active_cached(today: date):
             vm = (d.get("vision_model") or "").lower()
             img_url = d.get("image_url") or ""
             img_base = strip_query(img_url)
+            card_img_base = strip_query(d.get("card_image_url") or "")
             if img_base and img_base in tainted_imgs:
                 continue
             has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
@@ -1730,6 +1813,8 @@ def load_active_cached(today: date):
             )
             if src == "MeinProspekt (Vision)" and "lite" not in vm and img_url and has_rich_data and verified_flyer:
                 vision_cache[img_base] = d
+                if card_img_base and card_img_base not in tainted_imgs:
+                    vision_cache[card_img_base] = d
                 if d.get("store") not in ("Netto", "Unbekannter Markt"):
                     vision_by_store[(d["store"], v_until)] = d
             elif "Prospekt (Screenshot)" in src:
@@ -1794,6 +1879,7 @@ def run_self_test():
         "Netto Monster Energy 0,88 €",
         "Budni Monster Energy 0,99 €",
         "Didi Durstig Monster Energy 0,88 €",
+        "Didi's Durstig Monster Energy 0,88 €",
         "NP-Markt Monster Energy 0,95 €",
         "dm Monster Energy 1,19 €",
         "Schnittpreis Nettopreis Monster",
@@ -1804,20 +1890,34 @@ def run_self_test():
     print("Slug-Test:", extract_retailer_slug_text("https://www.meinprospekt.de/filialen/netto-mit-dem-scottie-berlin/12345"))
     print("Vision-Netto-Test:", resolve_vision_store("Netto", {"netto_variant": "scottie"}))
     print("Literpreis-Filter:", strip_liter_prices("V-Markt Monster 0,88 € (1 l = 1.76)"))
+    fin_test = finalize_deal({
+        "store": "Budni",
+        "price_no_app": 0.99,
+        "image_url": "https://content-media.bonial.biz/abc/main.jpg",
+        "card_image_url": "https://content-media.bonial.biz/abc/thumb.jpg",
+    })
+    print("Cache-Key-Test (card_image_url):", fin_test.get("card_image_url"))
     for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
         print(s, "->", parse_date_range(s, today=today))
 
 
 def fetch_deals():
+    t0 = time.monotonic()
     today = today_berlin()
     vision_cache, vision_by_store, screenshot_cache = load_active_cached(today)
-    print(f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | Cache: {len(vision_cache)} Vision, {len(screenshot_cache)} Screenshot")
+    print(f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | Cache: {len(vision_cache)} Schlüssel, {len(screenshot_cache)} Screenshot")
 
+    t_mp = time.monotonic()
     mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store)
+    print(f"Zeit MeinProspekt + Vision: {time.monotonic() - t_mp:.1f}s")
+
     covered_stores = {
         i["store"] for i in mp_items if i.get("_priority", 1) >= 3
     } | {s for (s, _) in screenshot_cache}
+
+    t_fb = time.monotonic()
     fb_items = scrape_fallback_urls(today, skip_stores=covered_stores)
+    print(f"Zeit Fallbacks: {time.monotonic() - t_fb:.1f}s")
 
     final_deals = merge_all(mp_items + fb_items, screenshot_cache, today)
 
@@ -1828,7 +1928,7 @@ def fetch_deals():
     with open("angebote.json", "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
 
-    print(f"Fertig: {len(final_deals)} gültige Angebote gespeichert.")
+    print(f"Fertig in {time.monotonic() - t0:.1f}s: {len(final_deals)} gültige Angebote gespeichert.")
     for d in final_deals:
         print(
             f" -> {d['store']}: ab {d['best_price']:.2f} € | "
