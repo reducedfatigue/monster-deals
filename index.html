@@ -76,6 +76,7 @@
     .badge-tier { background: rgba(56, 189, 248, 0.18); color: var(--tier); border: 1px solid rgba(56, 189, 248, 0.45); }
     .badge-app { background: var(--warn); color: #000; }
     .badge-app-opt { background: rgba(255, 159, 28, 0.16); color: var(--warn); border: 1px solid rgba(255, 159, 28, 0.5); }
+    .badge-img { background: rgba(255, 255, 255, 0.1); color: #e5e5e5; border: 1px solid rgba(255, 255, 255, 0.2); }
 
     .product { font-size: 0.84rem; color: #cfcfcf; line-height: 1.3; }
     .sub-specs { font-size: 0.76rem; color: var(--muted); margin-top: 4px; }
@@ -119,6 +120,24 @@
     .tier-meta { font-size: 0.75rem; color: var(--muted); text-align: right; white-space: nowrap; }
     .tier-footer { padding: 6px 11px; font-size: 0.74rem; color: var(--muted); background: rgba(255, 255, 255, 0.03); border-top: 1px solid rgba(255, 255, 255, 0.06); }
 
+    .detail-img-wrap {
+      margin-top: 12px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #fff;
+      cursor: zoom-in;
+    }
+    .detail-img { display: block; width: 100%; max-height: 290px; object-fit: contain; }
+    .detail-img-cap {
+      background: #141414;
+      color: var(--muted);
+      font-size: 0.72rem;
+      text-align: center;
+      padding: 5px 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
     .card-meta {
       display: flex;
       justify-content: space-between;
@@ -131,7 +150,22 @@
       color: var(--muted);
     }
     .card-meta a { color: var(--muted); text-decoration: underline; }
+    .ending-soon { color: var(--warn); font-weight: 700; }
     .empty { text-align: center; color: var(--muted); padding: 40px 0; }
+
+    #lightbox {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.92);
+      z-index: 999;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      cursor: zoom-out;
+    }
+    #lightbox.open { display: flex; }
+    #lightbox img { max-width: 100%; max-height: 92vh; border-radius: 8px; background: #fff; }
   </style>
 </head>
 <body>
@@ -157,6 +191,9 @@
   </div>
 
   <div id="list"></div>
+  <div id="lightbox" onclick="this.classList.remove('open')">
+    <img id="lightbox-img" src="" referrerpolicy="no-referrer" alt="Prospekt-Detailbild vergrößert">
+  </div>
 
   <script>
     let allDeals = [];
@@ -175,21 +212,51 @@
       return Number(val).toFixed(2).replace('.', ',') + ' €';
     }
 
+    function parseDateDE(str) {
+      if (!str) return null;
+      const m = String(str).match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
+      if (!m) return null;
+      let year = Number(m[3]);
+      if (year < 100) year += 2000;
+      return new Date(year, Number(m[2]) - 1, Number(m[1]));
+    }
+
+    function todayLocalMidnight() {
+      const now = new Date();
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    }
+
+    function validityLabel(d) {
+      const end = parseDateDE(d.valid_until);
+      if (!end) return '';
+      const diff = Math.round((end - todayLocalMidnight()) / 86400000);
+      const rangeText = d.valid_from ? `${escapeHtml(d.valid_from)} – ${escapeHtml(d.valid_until)}` : `bis ${escapeHtml(d.valid_until)}`;
+      if (diff === 0) return `Gültig: ${rangeText} · <span class="ending-soon">nur noch heute</span>`;
+      if (diff === 1) return `Gültig: ${rangeText} · <span class="ending-soon">noch bis morgen</span>`;
+      return `Gültig: ${rangeText} · noch ${diff} Tage`;
+    }
+
+    function openLightbox(url) {
+      if (!/^https?:\/\//i.test(url)) return;
+      document.getElementById('lightbox-img').src = url;
+      document.getElementById('lightbox').classList.add('open');
+    }
+
     function normalizeDeal(d) {
-      // Abwärtskompatibilität, falls noch ein älteres angebote.json geladen wird
       const tiers = Array.isArray(d.tiers) ? d.tiers : [];
       const best = d.best_price ?? d.price ?? 9.99;
       const appPrice = d.app_price ?? (d.app_only ? best : null);
-      const priceNoApp = d.price_no_app ?? (d.app_only ? (d.regular_price ?? null) : best);
+      const priceNoApp = d.price_no_app ?? (d.app_only ? (d.regular_price ?? null) : (d.best_price_is_from ? null : best));
       return {
         ...d,
         tiers,
         best_price: best,
         best_price_min_qty: d.best_price_min_qty ?? 1,
         best_price_requires_app: d.best_price_requires_app ?? Boolean(d.app_only),
+        best_price_is_from: Boolean(d.best_price_is_from),
         app_price: appPrice,
         price_no_app: priceNoApp,
-        single_can_best_price: d.single_can_best_price ?? (appPrice ?? priceNoApp),
+        single_can_best_price: d.single_can_best_price ?? (d.best_price_is_from ? null : (appPrice ?? priceNoApp)),
         single_can_no_app_price: d.single_can_no_app_price ?? priceNoApp,
       };
     }
@@ -199,7 +266,13 @@
         const res = await fetch('angebote.json?t=' + Date.now());
         const data = await res.json();
         document.getElementById('updated').textContent = 'Stand: ' + (data.updated_at || '-');
-        allDeals = (data.deals || []).map(normalizeDeal);
+        const today = todayLocalMidnight();
+        allDeals = (data.deals || [])
+          .map(normalizeDeal)
+          .filter(d => {
+            const end = parseDateDE(d.valid_until);
+            return !end || end >= today;
+          });
         render();
       } catch (e) {
         document.getElementById('list').innerHTML = '<div class="empty">Noch keine Angebote geladen.</div>';
@@ -215,7 +288,7 @@
           return false;
         }
         if (activeFilter === 'top') return d.best_price <= 0.89;
-        if (activeFilter === 'no_app') return d.price_no_app !== null || !d.app_only;
+        if (activeFilter === 'no_app') return d.price_no_app !== null || (!d.app_only && !d.best_price_is_from);
         if (activeFilter === 'tier') return d.tiers.length > 0;
         return true;
       });
@@ -232,7 +305,7 @@
 
       const list = document.getElementById('list');
       if (!deals.length) {
-        list.innerHTML = '<div class="empty">Keine passenden Angebote gefunden.</div>';
+        list.innerHTML = '<div class="empty">Aktuell keine gültigen Angebote gefunden.</div>';
         return;
       }
 
@@ -246,6 +319,8 @@
           badges.push(`<span class="badge badge-app">NUR ${escapeHtml(d.app_name || 'APP')}</span>`);
         } else if (d.app_price !== null && d.price_no_app !== null && d.app_price < d.price_no_app) {
           badges.push(`<span class="badge badge-app-opt">${escapeHtml(d.app_name || 'APP')}-VORTEIL</span>`);
+        } else if (d.best_price_is_from && d.image_url) {
+          badges.push('<span class="badge badge-img">PROSPEKT-BILD</span>');
         }
 
         const specParts = [];
@@ -265,6 +340,8 @@
         } else if (d.app_price !== null && d.best_price_requires_app) {
           const pct = d.app_discount_pct ? ` (-${d.app_discount_pct} %)` : '';
           condText = `mit ${escapeHtml(d.app_name || 'App')}${pct}`;
+        } else if (d.best_price_is_from) {
+          condText = d.image_url ? 'Staffel/App siehe Bild' : 'Einstiegspreis laut Übersicht';
         }
 
         let noAppHtml = '';
@@ -294,10 +371,19 @@
           tiersHtml = `<div class="tier-box">${rows}${footer}</div>`;
         }
 
+        const safeImg = d.image_url && /^https?:\/\//i.test(d.image_url) ? d.image_url : null;
+        const imgHtml = safeImg ? `
+          <div class="detail-img-wrap" data-img="${escapeHtml(safeImg)}">
+            <img class="detail-img" src="${escapeHtml(safeImg)}" referrerpolicy="no-referrer" loading="lazy" alt="Prospekt-Detailbild ${escapeHtml(d.store)}" onerror="this.closest('.detail-img-wrap').remove()">
+            <div class="detail-img-cap">Original-Detailbild – antippen zum Vergrößern</div>
+          </div>
+        ` : '';
+
         const safeUrl = d.url && /^https?:\/\//i.test(d.url)
           ? `<a href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.source || 'Quelle')}</a>`
           : escapeHtml(d.source || 'Unbekannt');
-        const validHtml = d.valid_until ? `Gültig bis: ${escapeHtml(d.valid_until)}` : '';
+
+        const showFromPrefix = d.best_price_min_qty > 1 || d.best_price_is_from;
 
         return `
           <div class="card ${isTop ? 'top-deal' : ''}">
@@ -311,19 +397,24 @@
                 ${specParts.length ? `<div class="sub-specs">${specParts.join(' · ')}</div>` : ''}
               </div>
               <div class="price-box">
-                <div class="price-main">${d.best_price_min_qty > 1 ? '<span class="price-prefix">ab</span>' : ''}${fmtEur(d.best_price)}</div>
+                <div class="price-main">${showFromPrefix ? '<span class="price-prefix">ab</span>' : ''}${fmtEur(d.best_price)}</div>
                 ${condText ? `<div class="price-cond">${condText}</div>` : ''}
                 ${noAppHtml}
               </div>
             </div>
             ${tiersHtml}
+            ${imgHtml}
             <div class="card-meta">
-              <span>${validHtml}</span>
+              <span>${validityLabel(d)}</span>
               <span>Quelle: ${safeUrl}</span>
             </div>
           </div>
         `;
       }).join('');
+
+      document.querySelectorAll('.detail-img-wrap').forEach(wrap => {
+        wrap.addEventListener('click', () => openLightbox(wrap.dataset.img));
+      });
     }
 
     document.getElementById('search').addEventListener('input', render);
