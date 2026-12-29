@@ -357,7 +357,7 @@
   </section>
 
   <div class="controls">
-    <input type="text" id="search" placeholder="Markt filtern (z. B. Netto, Penny, Lidl)...">
+    <input type="text" id="search" placeholder="Markt filtern (z. B. Netto, Budni, Didi Durstig)...">
     <select id="sort" aria-label="Sortierung">
       <option value="effective">Bester Dosenpreis</option>
       <option value="single_any">1 Dose (mit App)</option>
@@ -379,7 +379,7 @@
 
   <script>
     const LOC_STORAGE_KEY = 'monster_deals_location_v2';
-    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v5';
+    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v6';
     const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const VALID_RADII = [15, 25, 50, 100];
     const GPS_TARGET_ACCURACY_M = 250;
@@ -392,153 +392,633 @@
       'https://overpass.kumi.systems/api/interpreter',
     ];
 
+    const NETTO_MARKEN_RE = /marken[ -]?discount|netto-online\.de|\bedeka\b/i;
+    const NETTO_SCOTTIE_RE = /salling|dansk|netto[\s\-]*aps|\baps\b|scottie|mit dem hund|netto[\s\-]*nord|schwarzer?\s*netto|\(schwarz\)|(?:^|\/\/|\.)netto\.de(?![\w\-])/i;
+
+    const SHOP_SUPERMARKET = ['supermarket'];
+    const SHOP_SUPER_CONV = ['supermarket', 'convenience'];
+    const SHOP_SUPER_DEPT = ['supermarket', 'department_store'];
+    const SHOP_SUPER_CONV_BEV = ['supermarket', 'convenience', 'beverages'];
+    const SHOP_DRUGSTORE = ['chemist', 'supermarket', 'convenience', 'department_store'];
+    const SHOP_BEVERAGES = ['beverages', 'supermarket', 'alcohol', 'convenience'];
+    const SHOP_ORGANIC = ['supermarket', 'organic', 'health_food'];
+    const SHOP_WHOLESALE = ['wholesale', 'supermarket', 'department_store'];
+    const SHOP_VARIETY = ['variety_store', 'general', 'discount', 'department_store', 'supermarket'];
+    const SHOP_GENERIC_FALLBACK = ['supermarket', 'beverages', 'chemist', 'convenience', 'discount', 'department_store'];
+
+    function extractTagText(tags) {
+      return [
+        tags.brand,
+        tags.name,
+        tags.operator,
+        tags.alt_name,
+        tags.short_name,
+        tags.official_name,
+        tags['brand:de'],
+        tags['brand:en'],
+        tags.website,
+        tags['contact:website'],
+        tags.description,
+        tags.note,
+      ].filter(Boolean).join(' ');
+    }
+
+    function extractPrimaryTagText(tags) {
+      return [
+        tags.brand,
+        tags.name,
+        tags.alt_name,
+        tags.short_name,
+        tags.official_name,
+        tags['brand:de'],
+        tags['brand:en'],
+      ].filter(Boolean).join(' ');
+    }
+
     const STORE_RULES = {
+      'netto mit dem scottie': {
+        overpass: 'netto|scottie|salling',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Netto ApS', 'Netto mit dem Scottie', 'Netto'],
+        customClauses: bbox => [
+          `node["shop"="supermarket"]["brand"~"netto|salling",i](${bbox});`,
+          `way["shop"="supermarket"]["brand"~"netto|salling",i](${bbox});`,
+          `node["shop"="supermarket"]["name"~"netto|scottie",i](${bbox});`,
+          `way["shop"="supermarket"]["name"~"netto|scottie",i](${bbox});`,
+          `node["shop"="supermarket"]["operator"~"netto.{0,3}aps|salling|dansk",i](${bbox});`,
+          `way["shop"="supermarket"]["operator"~"netto.{0,3}aps|salling|dansk",i](${bbox});`,
+        ],
+        match: tags => {
+          const all = extractTagText(tags);
+          if (NETTO_MARKEN_RE.test(all)) return false;
+          return NETTO_SCOTTIE_RE.test(all) && /netto|scottie|salling|dansk/i.test(all);
+        },
+      },
       'netto marken-discount': {
         overpass: 'netto',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['Netto Marken-Discount', 'Netto'],
         match: tags => {
-          const bn = `${tags.brand || ''} ${tags.name || ''}`;
-          const all = `${bn} ${tags.operator || ''}`;
-          if (/marken[ -]?discount/i.test(all)) return true;
-          return /(^|[^a-zäöüß])netto($|[^a-zäöüß])/i.test(bn) && !/salling|dansk|netto\s*aps|mit dem hund/i.test(all);
+          const bn = extractPrimaryTagText(tags);
+          const all = extractTagText(tags);
+          if (NETTO_MARKEN_RE.test(all)) return true;
+          if (NETTO_SCOTTIE_RE.test(all)) return false;
+          return /(^|[^a-zäöüß])netto($|[^a-zäöüß])/i.test(bn);
         },
       },
       'netto': {
         overpass: 'netto',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['Netto'],
-        match: tags => /(^|[^a-zäöüß])netto($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /(^|[^a-zäöüß])netto($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
       },
-      'penny': {
-        overpass: 'penny',
-        nominatim: ['PENNY', 'Penny'],
-        match: tags => /(^|[^a-zäöüß])penny($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+
+      // Drogerien
+      'budni': {
+        overpass: 'budni',
+        shopTypes: SHOP_DRUGSTORE,
+        nominatim: ['Budni', 'Budnikowsky'],
+        match: tags => /(^|[^a-zäöüß])budni/i.test(extractPrimaryTagText(tags)),
       },
-      'v-markt': {
-        overpass: 'v[ -]?markt',
-        nominatim: ['V-Markt'],
+      'dm': {
+        overpass: '^dm($|[^a-zA-Z])|dm.?drogerie',
+        shopTypes: SHOP_DRUGSTORE,
+        nominatim: ['dm-drogerie markt', 'dm drogerie'],
         match: tags => {
-          const bn = `${tags.brand || ''} ${tags.name || ''}`;
-          return /(^|[^a-zäöüß])v[ -]?markt($|[^a-zäöüß])/i.test(bn) && !/baumarkt/i.test(bn);
+          const bn = extractPrimaryTagText(tags);
+          return /(dm[\s\-]*drogerie|(^|[^a-zäöüß])dm($|[^a-zäöüß]))/i.test(bn) &&
+                 !/technik|immobilien|auto|kfz|service|consulting|druck|fitness|fahrrad|möbel|bau/i.test(bn);
         },
       },
-      'rewe': {
-        overpass: 'rewe',
-        nominatim: ['REWE'],
-        match: tags => /(^|[^a-zäöüß])rewe($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+      'rossmann': {
+        overpass: 'rossmann',
+        shopTypes: SHOP_DRUGSTORE,
+        nominatim: ['Rossmann'],
+        match: tags => /rossmann/i.test(extractPrimaryTagText(tags)),
       },
-      'edeka': {
-        overpass: 'edeka',
-        nominatim: ['EDEKA'],
-        match: tags => /(^|[^a-zäöüß])edeka($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+      'müller': {
+        overpass: 'm(ü|ue)ller',
+        shopTypes: SHOP_DRUGSTORE,
+        nominatim: ['Müller'],
+        match: tags => {
+          const bn = extractPrimaryTagText(tags);
+          return /(^|[^a-zäöüß])m(ü|ue)ller($|[^a-zäöüß])/i.test(bn) &&
+                 !/bäckerei|backhaus|fleischerei|metzgerei|baeckerei|auto|kfz|fahrrad|bau/i.test(bn);
+        },
+      },
+
+      // Getränkemärkte
+      'didi durstig': {
+        overpass: 'didi.{0,4}durstig',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Didi Durstig', 'Didi-Durstig', 'Didi Durstig Getränkemarkt'],
+        match: tags => /didi[\s'\-’´`]{0,3}s?[\s\-]{0,3}durstig/i.test(extractTagText(tags)),
+      },
+      'trinkgut': {
+        overpass: 'trinkgut',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['trinkgut'],
+        match: tags => /trinkgut/i.test(extractPrimaryTagText(tags)),
+      },
+      'getränke hoffmann': {
+        overpass: 'getr(ä|ae)nke.{0,2}hoffmann',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränke Hoffmann'],
+        match: tags => /getr(ä|ae)nke[\s\-]*hoffmann/i.test(extractPrimaryTagText(tags)),
+      },
+      'dursty': {
+        overpass: 'dursty',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Dursty', 'Dursty Getränkemärkte'],
+        match: tags => /dursty/i.test(extractPrimaryTagText(tags)),
+      },
+      'fristo': {
+        overpass: 'fristo',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Fristo', 'FRISTO Getränkemarkt'],
+        match: tags => /fristo/i.test(extractPrimaryTagText(tags)),
+      },
+      'orterer': {
+        overpass: 'orterer',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Orterer', 'Orterer Getränkemärkte'],
+        match: tags => /orterer/i.test(extractPrimaryTagText(tags)),
+      },
+      'sagasser': {
+        overpass: 'sagasser',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Sagasser', 'Sagasser Getränke'],
+        match: tags => /sagasser/i.test(extractPrimaryTagText(tags)),
+      },
+      'logo': {
+        overpass: '^logo($|[^a-zA-Z])|logo.{0,2}getr(ä|ae)nke',
+        shopTypes: ['beverages', 'supermarket'],
+        nominatim: ['Logo Getränke-Fachmarkt', 'Logo Getränke'],
+        match: tags => {
+          const bn = extractPrimaryTagText(tags);
+          return /(^|[^a-zäöüß])logo($|[^a-zäöüß])/i.test(bn) &&
+                 !/logop[äa]die|logistik|webdesign|werbe|druck/i.test(extractTagText(tags));
+        },
+      },
+      'getränkewelt': {
+        overpass: 'getr(ä|ae)nke.{0,2}welt',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränkewelt'],
+        match: tags => /getr(ä|ae)nke[\s\-]*welt/i.test(extractPrimaryTagText(tags)),
+      },
+      'getränkequelle': {
+        overpass: 'getr(ä|ae)nke.{0,2}quelle',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränkequelle'],
+        match: tags => /getr(ä|ae)nke[\s\-]*quelle/i.test(extractPrimaryTagText(tags)),
+      },
+      'getränkeland': {
+        overpass: 'getr(ä|ae)nke.{0,2}land',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränkeland'],
+        match: tags => /getr(ä|ae)nke[\s\-]*land/i.test(extractPrimaryTagText(tags)),
+      },
+      'getränkearena': {
+        overpass: 'getr(ä|ae)nke.{0,2}arena',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränkearena'],
+        match: tags => /getr(ä|ae)nke[\s\-]*arena/i.test(extractPrimaryTagText(tags)),
+      },
+      'getränke-partner': {
+        overpass: 'getr(ä|ae)nke.{0,2}partner',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränke-Partner', 'Getränke Partner'],
+        match: tags => /getr(ä|ae)nke[\s\-]*partner/i.test(extractPrimaryTagText(tags)),
+      },
+      'getränke-center': {
+        overpass: 'getr(ä|ae)nke.{0,2}center',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränkecenter', 'Getränke-Center'],
+        match: tags => /getr(ä|ae)nke[\s\-]*center/i.test(extractPrimaryTagText(tags)),
+      },
+      'getränke ahlers': {
+        overpass: 'ahlers',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränke Ahlers', 'Ahlers Getränkemarkt'],
+        match: tags => /ahlers/i.test(extractPrimaryTagText(tags)) &&
+                       (tags.shop === 'beverages' || /getr(ä|ae)nke/i.test(extractTagText(tags))),
+      },
+      'getränke pfeifer': {
+        overpass: 'pfeifer',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Getränke Pfeifer'],
+        match: tags => /pfeifer/i.test(extractPrimaryTagText(tags)) &&
+                       (tags.shop === 'beverages' || /getr(ä|ae)nke/i.test(extractTagText(tags))),
+      },
+      'trink & spare': {
+        overpass: 'trink.{0,4}(&|und).{0,4}spare',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Trink & Spare', 'Trink und Spare'],
+        match: tags => /trink[\s\-]*(&|und)[\s\-]*spare/i.test(extractPrimaryTagText(tags)),
+      },
+      'finkbeiner': {
+        overpass: 'finkbeiner',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Finkbeiner', 'Finkbeiner Getränke'],
+        match: tags => /finkbeiner/i.test(extractPrimaryTagText(tags)),
+      },
+      "hol'ab!": {
+        overpass: 'hol.?ab',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ["Hol'ab!", 'Hol ab Getränkemarkt'],
+        match: tags => /hol[\s'’´`\-]*ab/i.test(extractPrimaryTagText(tags)),
+      },
+      'bilgro': {
+        overpass: 'bilgro',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['Bilgro', 'Bilgro Getränkemarkt'],
+        match: tags => /bilgro/i.test(extractPrimaryTagText(tags)),
+      },
+      'gefako': {
+        overpass: 'gefako',
+        shopTypes: SHOP_BEVERAGES,
+        nominatim: ['GEFAKO'],
+        match: tags => /gefako/i.test(extractTagText(tags)),
+      },
+
+      // Discounter & Supermärkte
+      'penny': {
+        overpass: 'penny',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['PENNY', 'Penny'],
+        match: tags => /(^|[^a-zäöüß])penny($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
       },
       'lidl': {
         overpass: 'lidl',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['Lidl'],
-        match: tags => /(^|[^a-zäöüß])lidl($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /(^|[^a-zäöüß])lidl($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
       },
       'aldi nord': {
         overpass: 'aldi',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['ALDI Nord', 'ALDI'],
         match: tags => {
-          const bn = `${tags.brand || ''} ${tags.name || ''}`;
-          return /aldi/i.test(bn) && /nord/i.test(bn);
+          const all = extractTagText(tags);
+          return /aldi/i.test(extractPrimaryTagText(tags)) && /nord/i.test(all);
         },
       },
       'aldi süd': {
         overpass: 'aldi',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['ALDI SÜD', 'ALDI'],
         match: tags => {
-          const bn = `${tags.brand || ''} ${tags.name || ''}`;
-          return /aldi/i.test(bn) && /s[üu]d/i.test(bn);
+          const all = extractTagText(tags);
+          return /aldi/i.test(extractPrimaryTagText(tags)) && /s(ü|ue|u)d/i.test(all);
         },
       },
       'aldi': {
         overpass: 'aldi',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['ALDI'],
-        match: tags => /(^|[^a-zäöüß])aldi($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /(^|[^a-zäöüß])aldi($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'rewe': {
+        overpass: 'rewe',
+        shopTypes: SHOP_SUPER_CONV_BEV,
+        nominatim: ['REWE'],
+        match: tags => /(^|[^a-zäöüß])rewe($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'nahkauf': {
+        overpass: 'nahkauf',
+        shopTypes: SHOP_SUPER_CONV,
+        nominatim: ['nahkauf'],
+        match: tags => /nahkauf/i.test(extractPrimaryTagText(tags)),
+      },
+      'edeka': {
+        overpass: 'edeka|e.?center|e.?neukauf',
+        shopTypes: SHOP_SUPER_CONV_BEV,
+        nominatim: ['EDEKA'],
+        match: tags => /(edeka|e[\s\-]*center|e[\s\-]*neukauf)/i.test(extractPrimaryTagText(tags)),
+      },
+      'nah & gut': {
+        overpass: 'nah.{0,4}(&|und).{0,4}gut',
+        shopTypes: SHOP_SUPER_CONV,
+        nominatim: ['nah & gut', 'nah und gut'],
+        match: tags => /nah[\s\-]*(&|und)[\s\-]*gut/i.test(extractPrimaryTagText(tags)),
+      },
+      'np': {
+        overpass: '^np($|[^a-zA-Z])|np.{0,2}(markt|discount)',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['NP-Markt', 'NP Markt'],
+        match: tags => /(^|[^a-zäöüß])np([\s\-]*(markt|discount)|$|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'diska': {
+        overpass: 'diska',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['diska', 'Diska'],
+        match: tags => /(^|[^a-zäöüß])diska($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'marktkauf': {
+        overpass: 'marktkauf',
+        shopTypes: SHOP_SUPER_DEPT,
+        nominatim: ['Marktkauf'],
+        match: tags => /marktkauf/i.test(extractPrimaryTagText(tags)),
       },
       'kaufland': {
         overpass: 'kaufland',
+        shopTypes: SHOP_SUPER_DEPT,
         nominatim: ['Kaufland'],
-        match: tags => /kaufland/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /kaufland/i.test(extractPrimaryTagText(tags)),
       },
       'globus': {
         overpass: 'globus',
+        shopTypes: SHOP_SUPER_DEPT,
         nominatim: ['Globus'],
         match: tags => {
-          const bn = `${tags.brand || ''} ${tags.name || ''}`;
-          return /(^|[^a-zäöüß])globus($|[^a-zäöüß])/i.test(bn) && !/baumarkt/i.test(bn);
+          const bn = extractPrimaryTagText(tags);
+          return /(^|[^a-zäöüß])globus($|[^a-zäöüß])/i.test(bn) && !/baumarkt/i.test(extractTagText(tags));
         },
       },
       'norma': {
         overpass: 'norma',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['NORMA'],
-        match: tags => /(^|[^a-zäöüß])norma($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /(^|[^a-zäöüß])norma($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
       },
       'tegut': {
         overpass: 'tegut',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['tegut'],
-        match: tags => /tegut/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /tegut/i.test(extractPrimaryTagText(tags)),
       },
       'hit': {
-        overpass: '^hit([^a-z]|$)',
+        overpass: '^hit($|[^a-zA-Z])',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['HIT'],
-        match: tags => /(^|[^a-zäöüß])hit($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
-      },
-      'marktkauf': {
-        overpass: 'marktkauf',
-        nominatim: ['Marktkauf'],
-        match: tags => /marktkauf/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /(^|[^a-zäöüß])hit($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
       },
       'combi': {
         overpass: 'combi',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['Combi'],
-        match: tags => /(^|[^a-zäöüß])combi($|[^a-zäöüß])/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /(^|[^a-zäöüß])combi($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
       },
       'famila': {
         overpass: 'famila',
+        shopTypes: SHOP_SUPER_DEPT,
         nominatim: ['famila'],
-        match: tags => /famila/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /famila/i.test(extractPrimaryTagText(tags)),
       },
-      'rossmann': {
-        overpass: 'rossmann',
-        nominatim: ['Rossmann'],
-        match: tags => /rossmann/i.test(`${tags.brand || ''} ${tags.name || ''}`),
-      },
-      'müller': {
-        overpass: 'm[üu]ller',
-        nominatim: ['Müller'],
+      'v-markt': {
+        overpass: 'v[ -]?markt',
+        shopTypes: SHOP_SUPER_DEPT,
+        nominatim: ['V-Markt'],
         match: tags => {
-          const bn = `${tags.brand || ''} ${tags.name || ''}`;
-          return /(^|[^a-zäöüß])m[üu]ller($|[^a-zäöüß])/i.test(bn) && !/bäckerei|backhaus|fleischerei|metzgerei/i.test(bn);
+          const bn = extractPrimaryTagText(tags);
+          return /(^|[^a-zäöüß])v[ -]?markt($|[^a-zäöüß])/i.test(bn) && !/baumarkt/i.test(bn);
         },
-      },
-      'trinkgut': {
-        overpass: 'trinkgut',
-        nominatim: ['trinkgut'],
-        match: tags => /trinkgut/i.test(`${tags.brand || ''} ${tags.name || ''}`),
-      },
-      'getränke hoffmann': {
-        overpass: 'hoffmann',
-        nominatim: ['Getränke Hoffmann'],
-        match: tags => /getr[äa]nke\s*hoffmann/i.test(`${tags.brand || ''} ${tags.name || ''}`),
-      },
-      'nahkauf': {
-        overpass: 'nahkauf',
-        nominatim: ['nahkauf'],
-        match: tags => /nahkauf/i.test(`${tags.brand || ''} ${tags.name || ''}`),
       },
       'wasgau': {
         overpass: 'wasgau',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['WASGAU'],
-        match: tags => /wasgau/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /wasgau/i.test(extractPrimaryTagText(tags)),
       },
       'k+k': {
         overpass: 'k[+]k|klaas',
+        shopTypes: SHOP_SUPERMARKET,
         nominatim: ['K+K'],
-        match: tags => /(k\+k|klaas\s*(&|und)\s*kock)/i.test(`${tags.brand || ''} ${tags.name || ''}`),
+        match: tags => /(k\+k|klaas\s*(&|und)\s*kock)/i.test(extractPrimaryTagText(tags)),
+      },
+      'feneberg': {
+        overpass: 'feneberg',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Feneberg'],
+        match: tags => /feneberg/i.test(extractPrimaryTagText(tags)),
+      },
+      'aktiv & irma': {
+        overpass: 'aktiv.{0,4}(&|und).{0,4}irma',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Aktiv & Irma', 'Aktiv und Irma'],
+        match: tags => /aktiv[\s\-]*(&|und)[\s\-]*irma/i.test(extractPrimaryTagText(tags)),
+      },
+      'markant': {
+        overpass: 'markant',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['MARKANT', 'Markant'],
+        match: tags => /(^|[^a-zäöüß])markant($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'jibi': {
+        overpass: 'jibi',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Jibi', 'JIBI'],
+        match: tags => /(^|[^a-zäöüß])jibi($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'simmel': {
+        overpass: 'simmel',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Simmel'],
+        match: tags => /simmel/i.test(extractPrimaryTagText(tags)),
+      },
+      'konsum': {
+        overpass: 'konsum',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Konsum'],
+        match: tags => /(^|[^a-zäöüß])konsum($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'cap-markt': {
+        overpass: '^cap($|[^a-zA-Z])|cap.?markt',
+        shopTypes: SHOP_SUPER_CONV,
+        nominatim: ['CAP-Markt', 'CAP Markt'],
+        match: tags => /(^|[^a-zäöüß])cap([\s\-]*markt|$|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'multi': {
+        overpass: '^multi($|[^a-zA-Z])|multi.?markt',
+        shopTypes: SHOP_SUPER_DEPT,
+        nominatim: ['Multi Markt', 'Multi-Markt'],
+        match: tags => /(^|[^a-zäöüß])multi([\s\-]*markt|$|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)) &&
+                       !/multimedia|multiplex|multishop/i.test(extractTagText(tags)),
+      },
+      'mix markt': {
+        overpass: 'mix.?markt',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Mix Markt'],
+        match: tags => /mix[\s\-]*markt/i.test(extractPrimaryTagText(tags)),
+      },
+      'scheck-in': {
+        overpass: 'scheck.?in',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Scheck-in Center', 'Scheck-in'],
+        match: tags => /scheck[\s\-]*in/i.test(extractPrimaryTagText(tags)),
+      },
+      'akzenta': {
+        overpass: 'akzenta',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['akzenta', 'Akzenta'],
+        match: tags => /akzenta/i.test(extractPrimaryTagText(tags)),
+      },
+      'dornseifer': {
+        overpass: 'dornseifer',
+        shopTypes: SHOP_SUPERMARKET,
+        nominatim: ['Dornseifer'],
+        match: tags => /dornseifer/i.test(extractPrimaryTagText(tags)),
+      },
+      'nah & frisch': {
+        overpass: 'nah.{0,4}(&|und).{0,4}frisch',
+        shopTypes: SHOP_SUPER_CONV,
+        nominatim: ['nah & frisch', 'nah und frisch'],
+        match: tags => /nah[\s\-]*(&|und)[\s\-]*frisch/i.test(extractPrimaryTagText(tags)),
+      },
+      'denns': {
+        overpass: 'denn.?s',
+        shopTypes: SHOP_ORGANIC,
+        nominatim: ["denn's Biomarkt", 'denns Biomarkt'],
+        match: tags => /denn['’´`]?s/i.test(extractPrimaryTagText(tags)),
+      },
+      'alnatura': {
+        overpass: 'alnatura',
+        shopTypes: SHOP_ORGANIC,
+        nominatim: ['Alnatura'],
+        match: tags => /alnatura/i.test(extractPrimaryTagText(tags)),
+      },
+      'bio company': {
+        overpass: 'bio.?company',
+        shopTypes: SHOP_ORGANIC,
+        nominatim: ['Bio Company'],
+        match: tags => /bio[\s\-]*company/i.test(extractPrimaryTagText(tags)),
+      },
+      'mein real': {
+        overpass: '^(mein )?real($|[^a-zA-Z])',
+        shopTypes: SHOP_SUPER_DEPT,
+        nominatim: ['Mein Real', 'real'],
+        match: tags => /^(mein[\s\-]*)?real([\s,\-]+|$)/i.test((tags.brand || tags.name || '').trim()) &&
+                       !/estate|immobili/i.test(extractTagText(tags)),
+      },
+      'metro': {
+        overpass: '^metro($|[^a-zA-Z])',
+        shopTypes: SHOP_WHOLESALE,
+        nominatim: ['METRO'],
+        match: tags => /(^|[^a-zäöüß])metro($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'selgros': {
+        overpass: 'selgros',
+        shopTypes: SHOP_WHOLESALE,
+        nominatim: ['Selgros'],
+        match: tags => /selgros/i.test(extractPrimaryTagText(tags)),
+      },
+
+      // Sonderposten / Non-Food mit Getränkeverkauf
+      'action': {
+        overpass: '^action($|[^a-zA-Z])',
+        shopTypes: SHOP_VARIETY,
+        nominatim: ['Action'],
+        match: tags => /(^|[^a-zäöüß])action($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'tedi': {
+        overpass: '^tedi($|[^a-zA-Z])',
+        shopTypes: SHOP_VARIETY,
+        nominatim: ['TEDi', 'Tedi'],
+        match: tags => /(^|[^a-zäöüß])tedi($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)),
+      },
+      'woolworth': {
+        overpass: 'woolworth',
+        shopTypes: SHOP_VARIETY,
+        nominatim: ['Woolworth'],
+        match: tags => /woolworth/i.test(extractPrimaryTagText(tags)),
+      },
+      'mäc-geiz': {
+        overpass: 'm(ä|ae|a)c.{0,2}geiz',
+        shopTypes: SHOP_VARIETY,
+        nominatim: ['Mäc-Geiz', 'Mäc Geiz'],
+        match: tags => /m(ä|ae|a)c[\s\-]*geiz/i.test(extractPrimaryTagText(tags)),
+      },
+      'jawoll': {
+        overpass: 'jawoll',
+        shopTypes: SHOP_VARIETY,
+        nominatim: ['Jawoll'],
+        match: tags => /jawoll/i.test(extractPrimaryTagText(tags)),
+      },
+      'thomas philipps': {
+        overpass: 'thomas.{0,2}philipps',
+        shopTypes: SHOP_VARIETY,
+        nominatim: ['Thomas Philipps'],
+        match: tags => /thomas[\s\-]*philipps/i.test(extractPrimaryTagText(tags)),
       },
     };
+
+    // Spezifische Muster zuerst, damit z. B. "Netto mit dem Scottie" nie bei "Netto Marken-Discount" landet
+    const STORE_ALIAS_PATTERNS = [
+      [/scottie|mit dem hund|netto[\s\-]*aps|salling|dansk|d[äa]nischer?\s*netto|schwarzer?\s*netto|netto\s*\(\s*(?:nord|schwarz)\s*\)|netto[\s\-]*nord/i, 'netto mit dem scottie'],
+      [/netto[\s\-]*marken|roter?\s*netto|netto\s*\(\s*rot\s*\)/i, 'netto marken-discount'],
+      [/budni/i, 'budni'],
+      [/didi[\s'\-’´`]{0,3}s?[\s\-]{0,3}durstig/i, 'didi durstig'],
+      [/^dm[\s\-]*(?:drogerie|markt|$)/i, 'dm'],
+      [/rossmann/i, 'rossmann'],
+      [/m(ü|ue)ller/i, 'müller'],
+      [/trinkgut/i, 'trinkgut'],
+      [/hoffmann/i, 'getränke hoffmann'],
+      [/dursty/i, 'dursty'],
+      [/fristo/i, 'fristo'],
+      [/orterer/i, 'orterer'],
+      [/sagasser/i, 'sagasser'],
+      [/^logo(?:\s|[\-]|$)/i, 'logo'],
+      [/getr(ä|ae)nke[\s\-]*welt/i, 'getränkewelt'],
+      [/getr(ä|ae)nke[\s\-]*quelle/i, 'getränkequelle'],
+      [/getr(ä|ae)nke[\s\-]*land/i, 'getränkeland'],
+      [/getr(ä|ae)nke[\s\-]*arena/i, 'getränkearena'],
+      [/getr(ä|ae)nke[\s\-]*partner/i, 'getränke-partner'],
+      [/getr(ä|ae)nke[\s\-]*center/i, 'getränke-center'],
+      [/ahlers/i, 'getränke ahlers'],
+      [/pfeifer/i, 'getränke pfeifer'],
+      [/trink[\s\-]*(?:&|und)[\s\-]*spare/i, 'trink & spare'],
+      [/finkbeiner/i, 'finkbeiner'],
+      [/hol[\s'’´`\-]*ab/i, "hol'ab!"],
+      [/bilgro/i, 'bilgro'],
+      [/gefako/i, 'gefako'],
+      [/aldi[\s\-]*nord/i, 'aldi nord'],
+      [/aldi[\s\-]*s(ü|ue|u)d/i, 'aldi süd'],
+      [/^aldi$/i, 'aldi'],
+      [/penny/i, 'penny'],
+      [/lidl/i, 'lidl'],
+      [/rewe/i, 'rewe'],
+      [/nahkauf/i, 'nahkauf'],
+      [/edeka|e[\s\-]*center|e[\s\-]*neukauf/i, 'edeka'],
+      [/nah[\s\-]*(?:&|und)[\s\-]*gut/i, 'nah & gut'],
+      [/^np(?:[\s\-]*(?:markt|discount)|$)/i, 'np'],
+      [/diska/i, 'diska'],
+      [/marktkauf/i, 'marktkauf'],
+      [/kaufland/i, 'kaufland'],
+      [/globus/i, 'globus'],
+      [/norma/i, 'norma'],
+      [/tegut/i, 'tegut'],
+      [/^hit(?:[\s\-]*markt|$)/i, 'hit'],
+      [/combi/i, 'combi'],
+      [/famila/i, 'famila'],
+      [/v[\s\-]*markt/i, 'v-markt'],
+      [/wasgau/i, 'wasgau'],
+      [/k\+k|klaas/i, 'k+k'],
+      [/feneberg/i, 'feneberg'],
+      [/aktiv[\s\-]*(?:&|und)[\s\-]*irma/i, 'aktiv & irma'],
+      [/markant/i, 'markant'],
+      [/jibi/i, 'jibi'],
+      [/simmel/i, 'simmel'],
+      [/konsum/i, 'konsum'],
+      [/^cap(?:[\s\-]*markt|$)/i, 'cap-markt'],
+      [/^multi(?:[\s\-]*markt|$)/i, 'multi'],
+      [/mix[\s\-]*markt/i, 'mix markt'],
+      [/scheck[\s\-]*in/i, 'scheck-in'],
+      [/akzenta/i, 'akzenta'],
+      [/dornseifer/i, 'dornseifer'],
+      [/nah[\s\-]*(?:&|und)[\s\-]*frisch/i, 'nah & frisch'],
+      [/denn['’´`]?s/i, 'denns'],
+      [/alnatura/i, 'alnatura'],
+      [/bio[\s\-]*company/i, 'bio company'],
+      [/^(?:mein[\s\-]*)?real(?:[\s,\-]|$)/i, 'mein real'],
+      [/^metro\b/i, 'metro'],
+      [/selgros/i, 'selgros'],
+      [/^action\b/i, 'action'],
+      [/^tedi\b/i, 'tedi'],
+      [/woolworth/i, 'woolworth'],
+      [/m(ä|ae|a)c[\s\-]*geiz/i, 'mäc-geiz'],
+      [/jawoll/i, 'jawoll'],
+      [/thomas[\s\-]*philipps/i, 'thomas philipps'],
+    ];
 
     let allDeals = [];
     let filialenStores = {};
@@ -558,6 +1038,35 @@
     let activeWatchId = null;
     let activeWatchTimer = null;
 
+    function normalizeStoreKey(name) {
+      return String(name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[–—]/g, '-')
+        .replace(/[’´`]/g, "'")
+        .replace(/[®™]/g, '')
+        .replace(/\.{2,}/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function resolveRuleKey(storeName) {
+      const key = normalizeStoreKey(storeName);
+      if (STORE_RULES[key]) return key;
+      for (const [re, targetKey] of STORE_ALIAS_PATTERNS) {
+        if (re.test(key)) return targetKey;
+      }
+      return key;
+    }
+
+    function inferShopTypesForUnknown(storeName) {
+      const k = normalizeStoreKey(storeName);
+      if (/getr(ä|ae)nk|trink|durst|flasch|bier|wein/i.test(k)) return SHOP_BEVERAGES;
+      if (/drog|budni|apothek|parf(ü|ue)m/i.test(k)) return SHOP_DRUGSTORE;
+      if (/\bbio\b|reform/i.test(k)) return SHOP_ORGANIC;
+      return SHOP_GENERIC_FALLBACK;
+    }
+
     function isInGermany(lat, lon) {
       return Number.isFinite(lat) && Number.isFinite(lon) &&
              lat >= 47.0 && lat <= 55.5 &&
@@ -573,8 +1082,18 @@
         .replace(/'/g, '&#39;');
     }
 
+    function toNum(value) {
+      if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+      if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+      const m = String(value).trim().match(/-?\d+[.,]\d+|-?\d+/);
+      if (!m) return null;
+      const n = Number(m[0].replace(',', '.'));
+      return Number.isFinite(n) ? n : null;
+    }
+
     function fmtEur(val) {
-      return Number(val).toFixed(2).replace('.', ',') + ' €';
+      const n = toNum(val);
+      return n === null ? '-' : n.toFixed(2).replace('.', ',') + ' €';
     }
 
     function fmtDist(km) {
@@ -678,45 +1197,19 @@
       return `${(lat - dLat).toFixed(4)},${(lon - dLon).toFixed(4)},${(lat + dLat).toFixed(4)},${(lon + dLon).toFixed(4)}`;
     }
 
-    function escapeOverpassFallback(name) {
-      return name
-        .replace(/["\\]/g, '')
-        .replace(/\+/g, '[+]')
-        .replace(/[.*+?^${}()|[\]]/g, c => c === '[+]' ? c : '');
-    }
-
     function getStoreRule(storeName) {
-      const key = String(storeName || '').trim().toLowerCase();
-      if (STORE_RULES[key]) return STORE_RULES[key];
-      const safeToken = String(storeName || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const overpassToken = String(storeName || '').trim().replace(/["\\]/g, '').replace(/[.*+?^${}()|[\]]/g, '');
-      const re = new RegExp(safeToken, 'i');
+      const canonical = resolveRuleKey(storeName);
+      if (STORE_RULES[canonical]) return STORE_RULES[canonical];
+      const raw = String(storeName || '').trim();
+      const safeToken = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const overpassToken = raw.replace(/["\\]/g, '').replace(/[.*+?^${}()|[\]]/g, '').trim();
+      const re = new RegExp(safeToken || 'a^', 'i');
       return {
-        overpass: overpassToken || escapeOverpassFallback(key),
-        nominatim: [String(storeName || '').trim()],
-        match: tags => re.test(`${tags.brand || ''} ${tags.name || ''}`),
+        overpass: overpassToken || 'a^',
+        shopTypes: inferShopTypesForUnknown(raw),
+        nominatim: [raw],
+        match: tags => re.test(extractPrimaryTagText(tags)),
       };
-    }
-
-    function getShopTypesForStores(rules) {
-      const set = new Set();
-      for (const { store } of rules) {
-        const k = String(store || '').toLowerCase();
-        if (k === 'rossmann' || k === 'müller') {
-          set.add('chemist');
-          set.add('department_store');
-          set.add('supermarket');
-        } else if (k === 'trinkgut' || k === 'getränke hoffmann') {
-          set.add('beverages');
-          set.add('supermarket');
-        } else if (k === 'v-markt' || k === 'globus') {
-          set.add('supermarket');
-          set.add('department_store');
-        } else {
-          set.add('supermarket');
-        }
-      }
-      return [...set];
     }
 
     function extractHttpErrorDetail(rawText) {
@@ -760,9 +1253,16 @@
       if (Object.prototype.hasOwnProperty.call(filialenStores, storeName)) {
         return filialenStores[storeName];
       }
-      const target = String(storeName || '').trim().toLowerCase();
+      const normTarget = normalizeStoreKey(storeName);
       for (const key of Object.keys(filialenStores)) {
-        if (key.trim().toLowerCase() === target) {
+        if (normalizeStoreKey(key) === normTarget) {
+          return filialenStores[key];
+        }
+      }
+      // Kanonische Alias-Auflösung (trennt z. B. Scottie strikt von Marken-Discount / Netto)
+      const ruleTarget = resolveRuleKey(storeName);
+      for (const key of Object.keys(filialenStores)) {
+        if (resolveRuleKey(key) === ruleTarget) {
           return filialenStores[key];
         }
       }
@@ -902,21 +1402,55 @@
       }));
     }
 
-    async function runOverpassStep(lat, lon, radiusKm, rules) {
-      if (!rules.length) return {};
-      const bbox = makeBbox(lat, lon, radiusKm);
-      const patterns = [...new Set(rules.map(r => r.rule.overpass).filter(Boolean))];
-      const patStr = patterns.join('|');
-      const shopTypes = getShopTypesForStores(rules);
+    function buildOverpassChunks(rules) {
+      const chunks = [];
+      const normalByShopKey = new Map();
 
-      const clauses = [];
-      for (const st of shopTypes) {
-        clauses.push(`node["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
-        clauses.push(`way["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
-        clauses.push(`node["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
-        clauses.push(`way["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
+      for (const entry of rules) {
+        if (typeof entry.rule.customClauses === 'function') {
+          chunks.push([entry]);
+          continue;
+        }
+        const shopTypes = entry.rule.shopTypes || SHOP_GENERIC_FALLBACK;
+        const shopKey = [...shopTypes].sort().join(',');
+        if (!normalByShopKey.has(shopKey)) normalByShopKey.set(shopKey, []);
+        normalByShopKey.get(shopKey).push(entry);
       }
-      const query = `[out:json][timeout:20];(${clauses.join('')});out center;`;
+
+      for (const group of normalByShopKey.values()) {
+        for (let i = 0; i < group.length; i += 4) {
+          chunks.push(group.slice(i, i + 4));
+        }
+      }
+      return chunks;
+    }
+
+    async function runOverpassChunk(lat, lon, radiusKm, chunkRules) {
+      if (!chunkRules.length) return { found: {}, foundCoords: {} };
+      const bbox = makeBbox(lat, lon, radiusKm);
+      const clauseSet = new Set();
+
+      if (chunkRules.length === 1 && typeof chunkRules[0].rule.customClauses === 'function') {
+        for (const c of chunkRules[0].rule.customClauses(bbox)) {
+          clauseSet.add(c);
+        }
+      } else {
+        const patterns = [...new Set(chunkRules.map(r => r.rule.overpass).filter(p => p && p !== 'a^'))];
+        if (!patterns.length) return { found: {}, foundCoords: {} };
+        const patStr = patterns.length === 1 ? patterns[0] : patterns.map(p => `(${p})`).join('|');
+        const shopSet = new Set();
+        for (const r of chunkRules) {
+          for (const st of (r.rule.shopTypes || SHOP_GENERIC_FALLBACK)) shopSet.add(st);
+        }
+        for (const st of shopSet) {
+          clauseSet.add(`node["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
+          clauseSet.add(`way["shop"="${st}"]["brand"~"${patStr}",i](${bbox});`);
+          clauseSet.add(`node["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
+          clauseSet.add(`way["shop"="${st}"]["name"~"${patStr}",i](${bbox});`);
+        }
+      }
+
+      const query = `[out:json][timeout:20];(${[...clauseSet].join('')});out center;`;
       const body = 'data=' + encodeURIComponent(query);
 
       let lastErr = null;
@@ -950,7 +1484,7 @@
             const tags = el.tags || {};
             const dist = haversineKm(lat, lon, elLat, elLon);
             if (dist > radiusKm) continue;
-            for (const { store, rule } of rules) {
+            for (const { store, rule } of chunkRules) {
               if (rule.match(tags)) {
                 if (found[store] === undefined || dist < found[store]) {
                   found[store] = Number(dist.toFixed(2));
@@ -1003,6 +1537,7 @@
             if (dist > radiusKm) continue;
             const tags = {
               ...(item.extratags || {}),
+              shop: item.type || (item.extratags && item.extratags.shop) || '',
               name: item.name || String(item.display_name || '').split(',')[0].trim(),
             };
             if (rule.match(tags)) {
@@ -1027,46 +1562,67 @@
       }
 
       const allRules = stores.map(store => ({ store, rule: getStoreRule(store) }));
-      const steps = targetRadiusKm > 5 ? [5, targetRadiusKm] : [targetRadiusKm];
+      const steps = targetRadiusKm > 10 ? [10, targetRadiusKm] : [targetRadiusKm];
 
       let remaining = allRules.slice();
       let lastErr = null;
-      let overpassCompletedFull = false;
       let overpassWorkedAtAll = false;
+      const verifiedAbsent = new Set();
+      const pendingFallback = [];
 
       for (const stepKm of steps) {
         if (!remaining.length) break;
-        try {
-          const stepRes = await runOverpassStep(lat, lon, stepKm, remaining);
-          overpassWorkedAtAll = true;
-          for (const { store } of remaining) {
-            if (typeof stepRes.found[store] === 'number') {
-              distances[store] = stepRes.found[store];
-              coords[store] = stepRes.foundCoords[store];
+        const chunks = buildOverpassChunks(remaining);
+        const failedInStep = [];
+
+        for (let ci = 0; ci < chunks.length; ci++) {
+          if (ci > 0) await new Promise(r => setTimeout(r, 350));
+          const chunk = chunks[ci];
+          try {
+            const stepRes = await runOverpassChunk(lat, lon, stepKm, chunk);
+            overpassWorkedAtAll = true;
+            for (const { store } of chunk) {
+              if (typeof stepRes.found[store] === 'number') {
+                distances[store] = stepRes.found[store];
+                coords[store] = stepRes.foundCoords[store];
+              } else if (stepKm === targetRadiusKm) {
+                distances[store] = null;
+                verifiedAbsent.add(store);
+              }
+            }
+          } catch (err) {
+            lastErr = err;
+            for (const entry of chunk) {
+              failedInStep.push(entry);
             }
           }
-          remaining = remaining.filter(r => typeof distances[r.store] !== 'number');
-          if (stepKm === targetRadiusKm) {
-            overpassCompletedFull = true;
-          }
-        } catch (err) {
-          lastErr = err;
-          break;
         }
-      }
 
-      if (overpassCompletedFull) {
-        for (const { store } of remaining) {
-          distances[store] = null;
+        if (stepKm < targetRadiusKm) {
+          remaining = remaining.filter(r =>
+            typeof distances[r.store] !== 'number' &&
+            !failedInStep.some(f => f.store === r.store)
+          );
+          for (const entry of failedInStep) {
+            if (!pendingFallback.some(p => p.store === entry.store)) {
+              pendingFallback.push(entry);
+            }
+          }
+        } else {
+          for (const entry of failedInStep) {
+            if (!pendingFallback.some(p => p.store === entry.store)) {
+              pendingFallback.push(entry);
+            }
+          }
+          remaining = [];
         }
-        remaining = [];
       }
 
       const failedStores = [];
-      if (remaining.length && lastErr) {
+      if (pendingFallback.length) {
         try {
-          const fbRes = await fetchNominatimFallback(lat, lon, targetRadiusKm, remaining);
-          for (const { store } of remaining) {
+          const fbRes = await fetchNominatimFallback(lat, lon, targetRadiusKm, pendingFallback);
+          for (const { store } of pendingFallback) {
             if (typeof fbRes.found[store] === 'number') {
               distances[store] = fbRes.found[store];
               coords[store] = fbRes.foundCoords[store];
@@ -1078,16 +1634,18 @@
           console.warn('Nominatim-Fallback fehlgeschlagen:', fbErr);
           if (!overpassWorkedAtAll && Object.keys(distances).length === 0) {
             const fbMsg = fbErr && fbErr.message ? fbErr.message : String(fbErr);
-            throw new Error(`${lastErr.message} | Fallback: ${fbMsg}`);
+            const oMsg = lastErr && lastErr.message ? lastErr.message : 'Overpass-Fehler';
+            throw new Error(`${oMsg} | Fallback: ${fbMsg}`);
           }
-          for (const { store } of remaining) {
+          for (const { store } of pendingFallback) {
             failedStores.push(store);
           }
         }
       }
 
-      const completeForCache = overpassCompletedFull && failedStores.length === 0;
-      return { distances, coords, completeForCache, failedStores };
+      const allResolvedByOverpass = pendingFallback.length === 0 && failedStores.length === 0 &&
+        stores.every(s => typeof distances[s] === 'number' || verifiedAbsent.has(s));
+      return { distances, coords, completeForCache: allResolvedByOverpass, failedStores };
     }
 
     function detectImplausibleDistances(distances, coords) {
@@ -1155,7 +1713,7 @@
         return;
       }
 
-      // 2. Fehlende Märkte über Cache oder Live-API prüfen
+      // 2. Fehlende Märkte über Live-Cache oder Live-API prüfen
       if (!forceRefresh) {
         const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, missing);
         if (cached) {
@@ -1383,11 +1941,18 @@
 
     function parseDateDE(str) {
       if (!str) return null;
-      const m = String(str).match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
-      if (!m) return null;
-      let year = Number(m[3]);
-      if (year < 100) year += 2000;
-      return new Date(year, Number(m[2]) - 1, Number(m[1]));
+      const s = String(str).trim();
+      const mDe = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
+      if (mDe) {
+        let year = Number(mDe[3]);
+        if (year < 100) year += 2000;
+        return new Date(year, Number(mDe[2]) - 1, Number(mDe[1]));
+      }
+      const mIso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+      if (mIso) {
+        return new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
+      }
+      return null;
     }
 
     function todayLocalMidnight() {
@@ -1412,21 +1977,40 @@
     }
 
     function normalizeDeal(d) {
-      const tiers = Array.isArray(d.tiers) ? d.tiers : [];
-      const best = d.best_price ?? d.price ?? 9.99;
-      const appPrice = d.app_price ?? (d.app_only ? best : null);
-      const priceNoApp = d.price_no_app ?? (d.app_only ? (d.regular_price ?? null) : (d.best_price_is_from ? null : best));
+      const tiers = Array.isArray(d.tiers)
+        ? d.tiers
+            .map(t => ({
+              ...t,
+              min_qty: toNum(t.min_qty) ?? 1,
+              price: toNum(t.price),
+              discount_pct: toNum(t.discount_pct),
+              savings: toNum(t.savings),
+            }))
+            .filter(t => t.price !== null)
+        : [];
+      const best = toNum(d.best_price ?? d.price) ?? 9.99;
+      const appPrice = toNum(d.app_price) ?? (d.app_only ? best : null);
+      const regularPrice = toNum(d.regular_price);
+      const priceNoApp = toNum(d.price_no_app) ?? (d.app_only ? regularPrice : (d.best_price_is_from ? null : best));
+      const singlePrice = toNum(d.single_price);
+      const uvp = toNum(d.uvp);
+      const pfand = toNum(d.pfand);
       return {
         ...d,
         tiers,
         best_price: best,
-        best_price_min_qty: d.best_price_min_qty ?? 1,
+        best_price_min_qty: toNum(d.best_price_min_qty) ?? 1,
         best_price_requires_app: d.best_price_requires_app ?? Boolean(d.app_only),
         best_price_is_from: Boolean(d.best_price_is_from),
         app_price: appPrice,
+        app_discount_pct: toNum(d.app_discount_pct),
+        no_app_discount_pct: toNum(d.no_app_discount_pct),
         price_no_app: priceNoApp,
-        single_can_best_price: d.single_can_best_price ?? (d.best_price_is_from ? null : (appPrice ?? priceNoApp)),
-        single_can_no_app_price: d.single_can_no_app_price ?? priceNoApp,
+        single_price: singlePrice,
+        uvp,
+        pfand,
+        single_can_best_price: toNum(d.single_can_best_price) ?? (d.best_price_is_from ? null : (appPrice ?? priceNoApp)),
+        single_can_no_app_price: toNum(d.single_can_no_app_price) ?? priceNoApp,
       };
     }
 
@@ -1532,13 +2116,13 @@
         }
 
         const specParts = [];
-        if (d.single_price !== null && d.single_price !== undefined && hasTiers) {
+        if (d.single_price !== null && hasTiers) {
           specParts.push(`Einzelpreis: ${fmtEur(d.single_price)}`);
         }
-        if (d.uvp !== null && d.uvp !== undefined && d.uvp > d.best_price) {
+        if (d.uvp !== null && d.uvp > d.best_price) {
           specParts.push(`UVP: <span class="strike">${fmtEur(d.uvp)}</span>`);
         }
-        if (d.pfand !== null && d.pfand !== undefined) {
+        if (d.pfand !== null) {
           specParts.push(`zzgl. ${fmtEur(d.pfand)} Pfand`);
         }
 
