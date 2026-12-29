@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import re
@@ -43,8 +44,14 @@ HEADERS = {
 IMAGE_HEADERS = {
     "User-Agent": HEADERS["User-Agent"],
     "Referer": MEINPROSPEKT_URL,
-    "Accept": "image/png,image/jpeg;q=0.9,*/*;q=0.5",
+    "Accept": "image/png,image/jpeg,image/webp;q=0.8,*/*;q=0.5",
 }
+
+BAD_IMAGE_WORDS = (
+    "logo", "icon", "placeholder", "pixel", "sprite", "favicon",
+    "avatar", "badge", "blank", "spinner", "tracking", "analytics",
+    "button", "arrow", "flag", "retailer",
+)
 
 STORES = [
     "Netto Marken-Discount", "Netto", "REWE", "EDEKA", "Lidl",
@@ -115,46 +122,43 @@ NOTE_RE = re.compile(
 )
 
 
-def build_vision_prompt(store_hint: str, teaser_price=None) -> str:
-    hint_lines = [f"Bekannter Markt laut Prospekt-Übersicht: {store_hint}"]
-    if teaser_price is not None:
-        hint_lines.append(f"Bekannter Einstiegspreis laut Übersicht: ab {teaser_price:.2f} €")
-    context = "\n".join(hint_lines)
+def build_vision_prompt(store_hint: str) -> str:
+    return f"""Analysiere dieses Bild eines deutschen Supermarkt-Angebots für Monster Energy (Markt: {store_hint}).
+Gib ausschließlich ein gültiges JSON-Array mit genau 1 Objekt zurück (kein Markdown, keine Erklärungen).
 
-    return f"""Analysiere dieses zugeschnittene deutsche Supermarkt-Prospektbild für ein Monster Energy Drink Angebot sehr genau.
-{context}
+ZUERST prüfen (Feld "is_flyer_with_prices"):
+- Setze "is_flyer_with_prices": true NUR DANN, wenn im Bild selbst tatsächlich aufgedruckte Verkaufspreise, Prospekttext, Rabatt-Badges oder App-Preisboxen sichtbar sind.
+- Setze "is_flyer_with_prices": false, wenn das Bild nur ein freigestelltes Produktfoto / eine einzelne Dose (z.B. auf weißem oder neutralem Hintergrund) OHNE aufgedruckte Preisangaben ist.
+- Wenn "is_flyer_with_prices": false ist, MÜSSEN alle Preisfelder (pfand, uvp, single_price, price_no_app, app_name, app_price, app_discount_pct, no_app_discount_pct) zwingend null sein und tiers muss [] sein. Niemals Preise raten oder aus dem Gedächtnis ergänzen!
 
-Dieses Bild stammt direkt aus der Monster-Energy-Angebotsliste dieses Marktes. Gib deshalb ausschließlich ein gültiges JSON-Array mit genau 1 Objekt zurück (kein Markdown, keine Erklärungen). Gib nur dann [] zurück, wenn offensichtlich ein völlig anderes Produkt ohne Bezug zu Monster Energy abgebildet ist.
-
-Nutze exakt dieses JSON-Format:
+Schema (nutze echte ausgelesene Werte oder null; niemals Platzhalter erfinden):
 {{
+  "is_flyer_with_prices": false,
   "store": "{store_hint}",
-  "product": "Produktname inkl. 0,5 l und Hinweis auf Sorten/Zero falls sichtbar",
-  "volume_l": 0.5,
-  "pfand": 0.25,
-  "uvp": 1.59,
-  "single_price": 1.59,
-  "price_no_app": 0.99,
-  "app_name": "PENNY App oder null",
-  "app_price": 0.88,
-  "app_discount_pct": 44,
-  "no_app_discount_pct": 37,
-  "tiers": [
-    {{"min_qty": 2, "price": 0.99, "liter_price": 1.98, "discount_pct": 37, "savings": null}},
-    {{"min_qty": 4, "price": 0.88, "liter_price": 1.76, "discount_pct": 44, "savings": 2.84}},
-    {{"min_qty": 6, "price": 0.77, "liter_price": 1.54, "discount_pct": 51, "savings": 4.92}}
-  ],
-  "note": "Fußnote falls vorhanden (z.B. Ab 6 Dosen bleibt der Einzelpreis gleich.) oder null",
-  "valid_until": "DD.MM.YYYY falls sichtbar, sonst null"
+  "product": null,
+  "volume_l": null,
+  "pfand": null,
+  "uvp": null,
+  "single_price": null,
+  "price_no_app": null,
+  "app_name": null,
+  "app_price": null,
+  "app_discount_pct": null,
+  "no_app_discount_pct": null,
+  "tiers": [],
+  "note": null,
+  "valid_until": null
 }}
 
-Wichtige Regeln:
-- Hochgestellte Fußnotenziffern direkt am Preis weglassen (z.B. 0.77³ -> 0.77, 0.88² -> 0.88).
-- Lies auch kleinen Fließtext im Bild aufmerksam aus (z.B. Einzelpreis, Pfand, Grundpreis, "mit App", "ohne App", "Nur mit App", "ab 2/4/6 Dosen", Ersparnis-Kästchen wie "2.84 SPAREN" oder "4.92 SPAREN").
-- Achte besonders auf App-Badges/Buttons wie "Nur mit App", "PENNY App", "Lidl Plus", "Kaufland Card", "Netto App" oder "REWE Bonus": Ein Preis in einem solchen Badge gehört zwingend in app_price (NICHT in price_no_app)! Der separate Preis daneben (z.B. im gelben Kreis oder neben "ohne App") gehört in price_no_app und single_price; tiers bleibt [].
-- Gibt es eine Preisstaffelung (z.B. ab 2 / ab 4 / ab 6 Dosen), trage alle Staffeln in tiers ein und den Einzelpreis (falls sichtbar) in single_price und price_no_app; app_price und app_name bleiben null (außer eine Staffel gilt ausdrücklich nur mit App).
-- Gibt es nur einen einfachen Angebotspreis ohne App-Badge und ohne Staffel (z.B. "0.88"), trage diesen in price_no_app und single_price ein; app_price und tiers bleiben null/leer.
-- Nicht sichtbare oder wirklich unlesbare Felder zwingend auf null setzen, niemals erfinden. Zahlen immer als JSON-Zahl mit Punkt (z.B. 0.88) ausgeben."""
+Regeln, wenn "is_flyer_with_prices": true ist:
+- Jedes Element in "tiers" hat die Schlüssel: min_qty (int), price (float), liter_price (float oder null), discount_pct (positiver int oder null), savings (float oder null).
+- Hochgestellte Fußnotenziffern direkt nach Preisen weglassen (z.B. hochgestellte 2 oder 3 am Preis entfernen).
+- Wenn "versch. Sorten" oder mehrere Dosen abgebildet sind, im Feld "product" entsprechend allgemein beschreiben (z.B. mit Hinweis "versch. Sorten").
+- Achte genau auf App-Buttons / App-Boxen ("Nur mit App", Markt-App, Plus, Card, Bonus): Ein Preis in einer App-Box oder hinter "mit ... App" gehört zwingend in "app_price" (NICHT in "price_no_app") und der App-Name in "app_name".
+- Der separate reguläre Angebotspreis ohne App (z.B. im Kreis daneben oder hinter "ohne App") gehört in "price_no_app" und "single_price" (mit zugehörigem Rabatt in "no_app_discount_pct"). "tiers" bleibt dann [].
+- Gibt es eine Preisstaffelung ("ab X Dosen je ..."), trage alle Staffeln in "tiers" ein und den sichtbaren Einzelpreis in "single_price" und "price_no_app".
+- Gibt es nur einen einzigen Angebotspreis ohne App-Hinweis und ohne Staffel, trage diesen in "price_no_app" und "single_price" ein.
+- Nicht sichtbare oder unlesbare Felder immer auf null setzen. Zahlen immer als JSON-Zahl mit Punkt ausgeben."""
 
 
 def today_berlin() -> date:
@@ -166,6 +170,36 @@ def strip_query(url: str) -> str:
         return ""
     parts = urlsplit(url)
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def extract_bonial_folder_id(url: str):
+    m = re.match(r"^https?://content-media\.bonial\.biz/([0-9a-f\-]{16,})/", url or "", flags=re.I)
+    return m.group(1).lower() if m else None
+
+
+def bonial_sibling_main_urls(url: str) -> list:
+    if not url:
+        return []
+    clean = strip_query(url)
+    m = re.match(r"^(https?://content-media\.bonial\.biz/[^/]+)/([^/]+)$", clean, flags=re.I)
+    if not m:
+        return []
+    folder, fname = m.group(1), m.group(2).lower()
+    if fname.startswith("main."):
+        return []
+    return [f"{folder}/main.jpg", f"{folder}/main.png"]
+
+
+def is_bad_image_url(url: str) -> bool:
+    if not url:
+        return True
+    low = url.lower()
+    if not low.startswith(("http://", "https://")):
+        return True
+    path_low = strip_query(low)
+    if path_low.endswith((".svg", ".gif")):
+        return True
+    return any(b in path_low for b in BAD_IMAGE_WORDS)
 
 
 def decode_html(resp: requests.Response) -> str:
@@ -316,7 +350,6 @@ def detect_image_mime(data: bytes, header_mime: str):
 
 
 def download_best_image(image_url: str):
-    """Probiert bei Query-Parametern (z. B. ?impolicy=SEO-OFFER) auch die Bild-URL ohne Parameter."""
     base_url = strip_query(image_url)
     urls_to_try = [base_url, image_url] if base_url and base_url != image_url else [image_url]
 
@@ -326,8 +359,8 @@ def download_best_image(image_url: str):
             resp = requests.get(candidate_url, headers=IMAGE_HEADERS, timeout=25)
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             size = len(resp.content)
-            label = "ohne Query" if candidate_url == base_url and base_url != image_url else "Karten-URL"
-            print(f"    Bild-Test ({label}): HTTP {resp.status_code} | {ctype or '-'} | {size} Bytes")
+            label = "ohne Query" if candidate_url == base_url and base_url != image_url else "Original"
+            print(f"      Bild-Abruf ({label}): HTTP {resp.status_code} | {ctype or '-'} | {size} Bytes")
             if resp.status_code != 200 or not (2000 <= size <= 10 * 1024 * 1024):
                 continue
             mime = detect_image_mime(resp.content, ctype)
@@ -336,12 +369,12 @@ def download_best_image(image_url: str):
             if best is None or size > best[2]:
                 best = (resp.content, mime, size, candidate_url)
         except Exception as e:
-            print(f"    Bild-Abruf fehlgeschlagen ({candidate_url}): {e}")
+            print(f"      Bild-Fehler ({candidate_url}): {e}")
 
     if best is None:
         return None
     raw_bytes, mime, size, chosen_url = best
-    print(f"    -> Verwendetes Bild: {size} Bytes | {mime}")
+    print(f"      -> Geladen: {size} Bytes | {mime} | {chosen_url}")
     return raw_bytes, mime, chosen_url
 
 
@@ -380,20 +413,255 @@ def pick_best_image(tag, base_url: str):
     if not candidates:
         return None
 
-    bad_words = ("logo", "icon", "placeholder", "pixel", "sprite", "favicon", "avatar", "badge", "blank", "spinner")
     normalized = []
     for score, raw_url in candidates:
         full_url = urljoin(base_url, raw_url)
-        low_url = full_url.lower()
-        if not full_url.startswith(("http://", "https://")) or low_url.endswith(".svg"):
+        if is_bad_image_url(full_url):
             continue
-        penalty = -2000 if any(b in low_url for b in bad_words) else 0
-        normalized.append((score + penalty, full_url))
+        normalized.append((score, full_url))
 
     if not normalized:
         return None
     normalized.sort(key=lambda x: x[0], reverse=True)
     return normalized[0][1]
+
+
+def collect_images_from_json_node(node, base_url: str, path="", out=None):
+    if out is None:
+        out = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            sub_path = f"{path}.{k}" if path else str(k)
+            if isinstance(v, str):
+                s = v.strip()
+                if s.startswith("//"):
+                    s = "https:" + s
+                if s.startswith(("http://", "https://", "/")):
+                    low_s = s.lower()
+                    low_k = str(k).lower()
+                    looks_img = (
+                        "content-media.bonial.biz" in low_s
+                        or bool(re.search(r"\.(?:jpe?g|png|webp)(?:\?|$)", low_s))
+                        or any(w in low_k for w in ("image", "img", "photo", "media", "crop", "cutout"))
+                    )
+                    if looks_img:
+                        full = urljoin(base_url, s)
+                        if not is_bad_image_url(full):
+                            out.append((sub_path, full))
+            elif isinstance(v, (dict, list)):
+                collect_images_from_json_node(v, base_url, sub_path, out)
+    elif isinstance(node, list):
+        for idx, item in enumerate(node[:40]):
+            collect_images_from_json_node(item, base_url, f"{path}[{idx}]", out)
+    return out
+
+
+def collect_text_hints_from_json(node, out=None):
+    if out is None:
+        out = []
+    if len(out) >= 12:
+        return out
+    hint_keys = ("desc", "price", "info", "condition", "subtitle", "note", "legal", "title", "name")
+    hint_words = ("app", "pfand", "uvp", "einzelpreis", "ab ", "dosen", "ohne", "mit ", "sorten", "€")
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if len(out) >= 12:
+                break
+            if isinstance(v, str) and any(hk in str(k).lower() for hk in hint_keys):
+                txt = normalize_text(v)
+                if 3 <= len(txt) <= 200 and any(w in txt.lower() for w in hint_words):
+                    entry = f"{k}: {txt}"
+                    if entry not in out:
+                        out.append(entry)
+            elif isinstance(v, (dict, list)):
+                collect_text_hints_from_json(v, out)
+    elif isinstance(node, list):
+        for item in node[:20]:
+            collect_text_hints_from_json(item, out)
+    return out
+
+
+def extract_from_next_data(soup: BeautifulSoup, base_url: str, folder_id: str, store: str, tag_prefix: str):
+    script = soup.find("script", id="__NEXT_DATA__")
+    if not script:
+        return [], []
+    raw = script.string or script.get_text()
+    if not raw:
+        return [], []
+    try:
+        data = json.loads(raw)
+    except Exception as e:
+        print(f"    __NEXT_DATA__ JSON-Fehler ({tag_prefix}): {e}")
+        return [], []
+
+    matched_nodes = []
+    stack = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+
+        try:
+            blob = json.dumps(node, ensure_ascii=False)
+        except Exception:
+            continue
+
+        if len(blob) <= 18000:
+            blob_low = blob.lower()
+            by_folder = bool(folder_id and folder_id in blob_low)
+            by_store = (
+                store.lower().split()[0] in blob_low
+                and "monster" in blob_low
+                and "content-media.bonial.biz" in blob_low
+            )
+            if by_folder or by_store:
+                imgs = collect_images_from_json_node(node, base_url)
+                if imgs:
+                    matched_nodes.append((0 if by_folder else 1, len(blob), node, imgs))
+                    continue
+
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                stack.append(v)
+
+    matched_nodes.sort(key=lambda x: (x[0], -x[1]))
+    found_imgs = []
+    text_hints = []
+    for _, _, node, imgs in matched_nodes[:3]:
+        for kpath, url in imgs:
+            found_imgs.append((f"{tag_prefix}:{kpath}", url))
+        for h in collect_text_hints_from_json(node):
+            if h not in text_hints and len(text_hints) < 10:
+                text_hints.append(h)
+
+    return found_imgs, text_hints
+
+
+def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str):
+    if not offer_url:
+        return [], []
+    parsed = urlsplit(offer_url)
+    if "meinprospekt.de" not in parsed.netloc.lower():
+        return [], []
+    if strip_query(offer_url) == strip_query(MEINPROSPEKT_URL):
+        return [], []
+
+    try:
+        print(f"    Prüfe Detailseite: {offer_url}")
+        resp = requests.get(offer_url, headers=HEADERS, timeout=15, allow_redirects=True)
+        print(f"    Detailseite HTTP {resp.status_code} | {len(resp.content)} Bytes")
+        if resp.status_code != 200:
+            return [], []
+
+        soup = BeautifulSoup(decode_html(resp), "html.parser")
+        imgs = []
+
+        for meta_prop in ("og:image", "twitter:image"):
+            tag = soup.find("meta", attrs={"property": meta_prop}) or soup.find("meta", attrs={"name": meta_prop})
+            if tag and tag.get("content"):
+                full = urljoin(resp.url, tag["content"].strip())
+                if not is_bad_image_url(full):
+                    imgs.append((f"detail-{meta_prop}", full))
+
+        for img_tag in soup.find_all("img"):
+            best = pick_best_image(img_tag, resp.url)
+            if not best or is_bad_image_url(best):
+                continue
+            alt_low = (img_tag.get("alt") or "").lower()
+            if "content-media.bonial.biz" in best.lower() or "monster" in alt_low:
+                imgs.append(("detail-img", best))
+
+        json_imgs, hints = extract_from_next_data(soup, resp.url, folder_id, store, "detail-json")
+        imgs.extend(json_imgs)
+
+        for tag in soup.select("p, span, li, div"):
+            txt = normalize_text(tag.get_text(" ", strip=True))
+            if 12 <= len(txt) <= 180 and any(k in txt.lower() for k in ("app", "pfand", "uvp", "einzelpreis", "ab 2", "ab 4", "ab 6")):
+                if txt not in hints and len(hints) < 10:
+                    hints.append(f"html: {txt}")
+
+        return imgs, hints
+    except Exception as e:
+        print(f"    Detailseite fehlgeschlagen: {e}")
+        return [], []
+
+
+def score_image_candidate(url: str, label: str, folder_id: str) -> int:
+    clean = strip_query(url).lower()
+    lbl = (label or "").lower()
+    score = 0
+
+    if re.search(r"/main\.(?:jpg|jpeg|png|webp)$", clean):
+        score += 120
+    if any(w in lbl for w in ("dealimage", "offerimage", "flyerimage", "mainimage", "cutout", "clipping")):
+        score += 80
+    if "og:image" in lbl:
+        score += 60
+    if "bonial-main" in lbl:
+        score += 20
+    if "detail-img" in lbl or "detail-json" in lbl or "list-json" in lbl:
+        score += 45
+    if "card-img" in lbl:
+        score += 25
+
+    if any(w in lbl or w in clean for w in ("productimage", "product_image", "packshot", "stock")):
+        score -= 40
+    if any(w in lbl or w in clean for w in ("brochure", "cover", "retailer", "logo")):
+        score -= 60
+
+    cand_folder = extract_bonial_folder_id(url)
+    if folder_id and cand_folder and cand_folder != folder_id:
+        score -= 80
+
+    return score
+
+
+def build_image_candidates(card: dict, listing_soup: BeautifulSoup) -> list:
+    card_url = card.get("image_url")
+    store = card["store"]
+    folder_id = extract_bonial_folder_id(card_url)
+
+    raw_list = []
+    if card_url:
+        for sib in bonial_sibling_main_urls(card_url):
+            raw_list.append(("bonial-main", sib))
+        raw_list.append(("card-img", card_url))
+
+    if listing_soup is not None:
+        l_imgs, l_hints = extract_from_next_data(listing_soup, MEINPROSPEKT_URL, folder_id, store, "list-json")
+        raw_list.extend(l_imgs)
+        if l_hints:
+            print(f"    JSON-Hinweise ({store}): {' | '.join(l_hints[:4])}")
+
+    d_imgs, d_hints = inspect_offer_detail_page(card.get("url"), folder_id, store)
+    raw_list.extend(d_imgs)
+    if d_hints:
+        print(f"    Detail-Hinweise ({store}): {' | '.join(d_hints[:4])}")
+
+    # Auch für neu entdeckte Bonial-URLs aus JSON/Detailseite main.jpg prüfen
+    extra_sibs = []
+    for _, u in raw_list:
+        for sib in bonial_sibling_main_urls(u):
+            extra_sibs.append(("bonial-main-json", sib))
+    raw_list.extend(extra_sibs)
+
+    best_per_base = {}
+    for label, url in raw_list:
+        if is_bad_image_url(url):
+            continue
+        base = strip_query(url)
+        sc = score_image_candidate(url, label, folder_id)
+        if base not in best_per_base or sc > best_per_base[base][0]:
+            best_per_base[base] = (sc, url, label)
+
+    ordered = sorted(best_per_base.values(), key=lambda x: x[0], reverse=True)
+    print(f"    Bild-Kandidaten ({store}): {len(ordered)} gefunden")
+    for sc, u, lbl in ordered[:6]:
+        print(f"      [{sc:>3}] {lbl}: {u}")
+    return ordered
 
 
 def finalize_deal(raw: dict) -> dict:
@@ -515,6 +783,7 @@ def finalize_deal(raw: dict) -> dict:
         "valid_from": clean_str(raw.get("valid_from")),
         "valid_until": clean_str(raw.get("valid_until")),
         "image_url": clean_str(raw.get("image_url")),
+        "is_flyer_with_prices": bool(raw["is_flyer_with_prices"]) if raw.get("is_flyer_with_prices") is not None else None,
         "vision_model": clean_str(raw.get("vision_model")),
         "source": clean_str(raw.get("source")) or "Web",
         "url": clean_str(raw.get("url")),
@@ -760,25 +1029,16 @@ def model_log_label(model_name: str, primary_model: str) -> str:
     return "GEMINI_MODEL (Secret)" if model_name == primary_model else model_name
 
 
-def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid_until, teaser_price=None, exhausted_models=None):
+def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: str, store_hint: str, valid_from, valid_until, exhausted_models: set):
     api_key, primary_model = get_vision_config()
     if not api_key or not primary_model:
-        return None
-    if exhausted_models is None:
-        exhausted_models = set()
+        return "error", None
 
-    img_data = download_best_image(image_url)
-    if img_data is None:
-        print(f"::warning::Kein gültiges Detailbild für {store_hint} geladen.")
-        return None
-
-    raw_bytes, mime, chosen_url = img_data
     b64 = base64.b64encode(raw_bytes).decode("utf-8")
-    prompt = build_vision_prompt(store_hint, teaser_price=teaser_price)
     payload = {
         "contents": [{
             "parts": [
-                {"text": prompt},
+                {"text": build_vision_prompt(store_hint)},
                 {"inline_data": {"mime_type": mime, "data": b64}},
             ]
         }],
@@ -789,7 +1049,7 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
     for idx, model in enumerate(models_to_try):
         label = model_log_label(model, primary_model)
         if model in exhausted_models:
-            print(f"    Überspringe {label} (Kontingent in diesem Lauf bereits erschöpft).")
+            print(f"      Überspringe {label} (Kontingent in diesem Lauf erschöpft).")
             continue
 
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -797,18 +1057,18 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
 
         for attempt in range(1, max_attempts + 1):
             try:
-                print(f"    Sende an {label} (Versuch {attempt}/{max_attempts})...")
+                print(f"      Sende an {label} (Versuch {attempt}/{max_attempts})...")
                 resp = requests.post(
                     endpoint,
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                     json=payload,
-                    timeout=45,
+                    timeout=50,
                 )
             except requests.exceptions.Timeout:
-                print(f"    Timeout (45s) bei {label} -> wechsle auf nächstes Modell.")
+                print(f"      Timeout (50s) bei {label} -> wechsle auf nächstes Modell.")
                 break
             except requests.exceptions.RequestException as e:
-                print(f"    Verbindungsfehler bei {label}: {e}")
+                print(f"      Verbindungsfehler bei {label}: {e}")
                 if attempt < max_attempts:
                     time.sleep(5)
                     continue
@@ -819,67 +1079,119 @@ def analyze_image_with_gemini(image_url: str, store_hint: str, valid_from, valid
                     raw_text = extract_gemini_text(resp.json())
                     items = parse_gemini_json(raw_text)
                 except Exception as je:
-                    print(f"    JSON-Fehler bei {label}: {je}")
+                    print(f"      JSON-Fehler bei {label}: {je}")
                     break
 
                 if not items:
-                    print(f"    {label} gab [] zurück -> wechsle auf nächstes Modell.")
-                    break
+                    print(f"      {label} gab [] zurück.")
+                    return "packshot", None
 
                 item = items[0]
+                is_flyer = item.get("is_flyer_with_prices")
                 has_price_info = (
                     bool(item.get("tiers"))
                     or safe_float(item.get("app_price")) is not None
                     or safe_float(item.get("price_no_app")) is not None
                     or safe_float(item.get("single_price")) is not None
                 )
-                if not has_price_info:
-                    print(f"    {label} lieferte keine lesbaren Preise ({raw_text[:250]}) -> wechsle auf nächstes Modell.")
-                    break
+
+                if is_flyer is False or not has_price_info:
+                    print(
+                        f"      {label}: Bild ist kein Prospekt mit sichtbaren Preisen "
+                        f"(is_flyer_with_prices={is_flyer}, preise={has_price_info}) -> teste nächsten Kandidaten."
+                    )
+                    return "packshot", None
 
                 item["store"] = store_hint or canonical_store(item.get("store"))
                 item["valid_from"] = valid_from
                 item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
                 item["image_url"] = chosen_url
+                item["is_flyer_with_prices"] = True
                 item["vision_model"] = "primary" if model == primary_model else model
                 item["source"] = "MeinProspekt (Vision)"
                 print(
-                    f"    Vision-Erfolg mit {label} ({item['store']}): "
+                    f"      Vision-Erfolg mit {label} ({item['store']}): "
                     f"tiers={len(item.get('tiers') or [])} | "
                     f"app={item.get('app_price')} ({item.get('app_name')}) | "
                     f"ohne_app={item.get('price_no_app')} | uvp={item.get('uvp')}"
                 )
-                return item
+                return "ok", item
 
             if resp.status_code == 429:
                 err_preview = " ".join(resp.text.split())[:800]
-                print(f"    API-Fehler 429 bei {label}: {err_preview}")
+                print(f"      API-Fehler 429 bei {label}: {err_preview}")
                 print(f"::warning::Kontingent erschöpft (HTTP 429) bei {label} -> wechsle auf nächstes Modell.")
                 exhausted_models.add(model)
                 break
 
             if resp.status_code in (401, 403):
                 err_preview = " ".join(resp.text.split())[:500]
-                print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
+                print(f"      API-Fehler {resp.status_code} bei {label}: {err_preview}")
                 print(f"::warning::API-Key abgelehnt (HTTP {resp.status_code}) – bitte GEMINI_API_KEY prüfen.")
-                return None
+                return "fatal", None
 
             if resp.status_code in (500, 503, 504) and attempt < max_attempts:
                 err_preview = " ".join(resp.text.split())[:350]
-                print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
-                print("    Überlastung – warte 10 Sekunden für zweiten Versuch...")
+                print(f"      API-Fehler {resp.status_code} bei {label}: {err_preview}")
+                print("      Überlastung – warte 10 Sekunden für zweiten Versuch...")
                 time.sleep(10)
                 continue
 
             err_preview = " ".join(resp.text.split())[:500]
-            print(f"    API-Fehler {resp.status_code} bei {label}: {err_preview}")
+            print(f"      API-Fehler {resp.status_code} bei {label}: {err_preview}")
             break
 
-    print(f"::warning::Vision-Analyse für {store_hint} auf allen Modellen fehlgeschlagen.")
-    return None
+    return "error", None
 
 
-def scrape_meinprospekt(today: date, vision_cache: dict):
+def analyze_store_candidates(card: dict, listing_soup: BeautifulSoup, exhausted_models: set):
+    store = card["store"]
+    candidates = build_image_candidates(card, listing_soup)
+    seen_hashes = set()
+    best_fallback_url = card.get("image_url")
+    best_fallback_set = False
+    vision_calls = 0
+
+    for score, cand_url, lbl in candidates:
+        if vision_calls >= 3:
+            break
+        print(f"    Prüfe Bild-Kandidat [{score}] {lbl}: {cand_url}")
+        img_data = download_best_image(cand_url)
+        if img_data is None:
+            continue
+
+        raw_bytes, mime, chosen_url = img_data
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        if digest in seen_hashes:
+            print("      (Identische Bilddaten bereits geprüft – überspringe.)")
+            continue
+        seen_hashes.add(digest)
+
+        if not best_fallback_set:
+            best_fallback_url = chosen_url
+            best_fallback_set = True
+
+        vision_calls += 1
+        status, item = analyze_single_image_with_gemini(
+            raw_bytes,
+            mime,
+            chosen_url,
+            store,
+            card.get("valid_from"),
+            card.get("valid_until"),
+            exhausted_models,
+        )
+        if status == "ok" and item:
+            return item, chosen_url
+        if status in ("error", "fatal"):
+            print(f"::warning::Vision-Analyse für {store} abgebrochen (API-Fehler/Timeout) – bestes Kandidatenbild wird hinterlegt.")
+            return None, best_fallback_url
+
+    print(f"::warning::Kein Prospektbild mit lesbaren Preisen für {store} unter den geprüften Kandidaten gefunden.")
+    return None, best_fallback_url
+
+
+def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
     api_key, primary_model = get_vision_config()
     key_status = f"gesetzt ({len(api_key)} Zeichen)" if api_key else "FEHLT"
     fallback_info = ", ".join(FALLBACK_MODELS)
@@ -913,38 +1225,39 @@ def scrape_meinprospekt(today: date, vision_cache: dict):
         has_vision = bool(api_key and primary_model)
         exhausted_models = set()
         results = []
+
         for idx, card in enumerate(cards):
             img_url = card.get("image_url")
             store = card["store"]
-            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {card.get('valid_until')} | Bild={bool(img_url)}")
+            v_until = card.get("valid_until")
+            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {v_until} | Karten-Bild={img_url}")
 
             ckey = strip_query(img_url)
-            if ckey and ckey in vision_cache:
-                cached = dict(vision_cache[ckey])
-                cached["valid_from"] = card.get("valid_from") or cached.get("valid_from")
-                cached["valid_until"] = card.get("valid_until") or cached.get("valid_until")
-                cached["url"] = card.get("url") or MEINPROSPEKT_URL
-                cached["_priority"] = 4
-                print("    (Vollständiges Vision-Ergebnis aus Cache wiederverwendet)")
-                results.append(cached)
+            cached = vision_cache.get(ckey) if ckey else None
+            if cached is None and v_until:
+                cached = vision_by_store.get((store, v_until))
+
+            if cached is not None:
+                cached_copy = dict(cached)
+                cached_copy["valid_from"] = card.get("valid_from") or cached_copy.get("valid_from")
+                cached_copy["valid_until"] = v_until or cached_copy.get("valid_until")
+                cached_copy["url"] = card.get("url") or MEINPROSPEKT_URL
+                cached_copy["_priority"] = 4
+                print("    (Geprüftes Prospekt-Vision-Ergebnis aus Cache wiederverwendet)")
+                results.append(cached_copy)
                 continue
 
-            if img_url and has_vision:
+            if has_vision:
                 if idx > 0:
                     time.sleep(1)
-                vision_item = analyze_image_with_gemini(
-                    img_url,
-                    store,
-                    card.get("valid_from"),
-                    card.get("valid_until"),
-                    teaser_price=card.get("teaser_price"),
-                    exhausted_models=exhausted_models,
-                )
+                vision_item, fallback_img = analyze_store_candidates(card, soup, exhausted_models)
                 if vision_item:
                     vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
                     vision_item["_priority"] = 4
                     results.append(vision_item)
                     continue
+                if fallback_img:
+                    card["image_url"] = fallback_img
 
             card["_priority"] = 2
             results.append(card)
@@ -1089,9 +1402,10 @@ def scrape_fallback_urls(today: date, skip_stores: set) -> list:
 
 def load_active_cached(today: date):
     vision_cache = {}
+    vision_by_store = {}
     screenshot_cache = {}
     if not os.path.exists("angebote.json"):
-        return vision_cache, screenshot_cache
+        return vision_cache, vision_by_store, screenshot_cache
     try:
         with open("angebote.json", "r", encoding="utf-8") as f:
             old = json.load(f)
@@ -1101,14 +1415,23 @@ def load_active_cached(today: date):
                 continue
             src = d.get("source") or ""
             vm = (d.get("vision_model") or "").lower()
+            img_url = d.get("image_url") or ""
+            img_low = img_url.lower()
             has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
-            if src == "MeinProspekt (Vision)" and "lite" not in vm and d.get("image_url") and has_rich_data:
-                vision_cache[strip_query(d["image_url"])] = d
+            verified_flyer = (
+                d.get("is_flyer_with_prices") is True
+                or bool(d.get("tiers"))
+                or d.get("app_price") is not None
+                or bool(re.search(r"/main\.(?:jpg|jpeg|png|webp)(?:\?|$)", img_low))
+            )
+            if src == "MeinProspekt (Vision)" and "lite" not in vm and img_url and has_rich_data and verified_flyer:
+                vision_cache[strip_query(img_url)] = d
+                vision_by_store[(d["store"], v_until)] = d
             elif "Prospekt (Screenshot)" in src:
                 screenshot_cache[(d["store"], v_until)] = d
     except Exception as e:
         print(f"Cache konnte nicht gelesen werden: {e}")
-    return vision_cache, screenshot_cache
+    return vision_cache, vision_by_store, screenshot_cache
 
 
 def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
@@ -1156,29 +1479,29 @@ def run_self_test():
     print("=== SELBSTTEST (Stand 29.12.2026) ===")
     for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
         print(s, "->", parse_date_range(s, today=today))
-    print("Query-Strip:", strip_query("https://content-media.bonial.biz/abc/main.jpg?impolicy=SEO-OFFER"))
+    sample_penny = "https://content-media.bonial.biz/e267a83a-a717-426b-a97b-e911626b16c0/138072c2-9237-4e22-9965-4d3553f3f6e1.jpg?impolicy=SEO-OFFER"
+    print("Bonial-Folder:", extract_bonial_folder_id(sample_penny))
+    print("Bonial-Siblings:", bonial_sibling_main_urls(sample_penny))
     print("Modell-Kette:", get_vision_models("gemini-helium"))
-    fake_thinking_body = {
+    fake_packshot_body = {
         "candidates": [{
             "content": {
                 "parts": [
-                    {"thought": True, "text": "Prüfe Preise im Bild..."},
-                    {"text": '[{"store":"Penny","app_price":"0,88","price_no_app":"0,99"}]'},
+                    {"thought": True, "text": "Nur Dose sichtbar..."},
+                    {"text": '[{"is_flyer_with_prices":false,"store":"Penny","price_no_app":null,"app_price":null,"tiers":[]}]'},
                 ]
             }
         }]
     }
-    parsed = parse_gemini_json(extract_gemini_text(fake_thinking_body))
-    print("Thinking-JSON-Test:", parsed)
-    print("Finalize-Test:", finalize_deal(parsed[0]))
+    print("Packshot-Gate-Test:", parse_gemini_json(extract_gemini_text(fake_packshot_body)))
 
 
 def fetch_deals():
     today = today_berlin()
-    vision_cache, screenshot_cache = load_active_cached(today)
+    vision_cache, vision_by_store, screenshot_cache = load_active_cached(today)
     print(f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | Cache: {len(vision_cache)} Vision, {len(screenshot_cache)} Screenshot")
 
-    mp_items = scrape_meinprospekt(today, vision_cache)
+    mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store)
     covered_stores = {i["store"] for i in mp_items} | {s for (s, _) in screenshot_cache}
     fb_items = scrape_fallback_urls(today, skip_stores=covered_stores)
 
@@ -1196,7 +1519,7 @@ def fetch_deals():
         print(
             f" -> {d['store']}: ab {d['best_price']:.2f} € | "
             f"Staffeln={len(d['tiers'])} | App={d['app_price']} | OhneApp={d['price_no_app']} | "
-            f"bis {d.get('valid_until') or '-'} | Quelle: {d['source']}"
+            f"bis {d.get('valid_until') or '-'} | Quelle: {d['source']} | Bild={d.get('image_url')}"
         )
 
 
