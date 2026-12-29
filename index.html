@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" id="theme-meta-color" content="#0d0d0d">
+  <meta name="theme-color" id="theme-meta-color" content="#95d600">
   <link rel="manifest" href="manifest.json">
   <title>Monster Deal Finder</title>
   <script>
     (function () {
       var bgMap = {
-        'original': '#0d0d0d',
+        'original': '#95d600',
         'zero-ultra': '#cfd7e2',
-        'mango-loco': '#081224',
-        'pipeline-punch': '#140910',
-        'pacific-punch': '#140909'
+        'mango-loco': '#ffa41b',
+        'pipeline-punch': '#ff5ca1',
+        'pacific-punch': '#ff525e'
       };
       try {
         var saved = localStorage.getItem('monster_deals_theme_v1');
@@ -99,41 +99,6 @@
       --tier-box-bg: rgba(255, 255, 255, 0.42);
       --panel-dark: #d9e2ec;
       --menu-shadow: 0 12px 28px rgba(15, 35, 60, 0.2);
-    }
-
-    html[data-theme="zero-ultra"] {
-      background-color: #c1ccd8;
-      background-image:
-        radial-gradient(ellipse 95% 340px at 50% -60px, rgba(255, 255, 255, 0.92), transparent 72%),
-        linear-gradient(180deg, #e7ecf2 0%, #cfd7e2 48%, #c1ccd8 100%);
-      background-repeat: no-repeat;
-    }
-    html[data-theme="zero-ultra"] body {
-      background: transparent;
-    }
-    html[data-theme="zero-ultra"] .location-bar,
-    html[data-theme="zero-ultra"] .theme-btn,
-    html[data-theme="zero-ultra"] .theme-menu {
-      background: linear-gradient(180deg, #f5f8fc 0%, #dfe6ef 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 6px rgba(15, 35, 60, 0.08);
-    }
-    html[data-theme="zero-ultra"] .theme-btn:hover {
-      background: linear-gradient(180deg, #ffffff 0%, #d4dfec 100%);
-      border-color: var(--accent-border);
-    }
-    html[data-theme="zero-ultra"] .chip:not(.active) {
-      background: linear-gradient(180deg, #f4f7fb 0%, #dde5ef 100%);
-    }
-    html[data-theme="zero-ultra"] .card {
-      background: linear-gradient(155deg, #f8fafc 0%, #e4eaf2 52%, #d3dce7 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 8px rgba(15, 35, 60, 0.09);
-    }
-    html[data-theme="zero-ultra"] .card.top-deal {
-      background: linear-gradient(155deg, #f1f6fc 0%, #d9e4f1 55%, #c5d4e5 100%);
-      border-left-color: var(--accent);
-    }
-    html[data-theme="zero-ultra"] input::placeholder {
-      color: #547e9e;
     }
 
     html[data-theme="mango-loco"] {
@@ -242,7 +207,7 @@
     }
 
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-   html {
+    html {
       min-height: 100%;
       background-color: var(--bg);
       background-image: radial-gradient(ellipse 90% 340px at 50% -60px, var(--bg-glow), transparent 72%);
@@ -252,11 +217,47 @@
       margin: 0;
       background: transparent;
       color: var(--text);
-      padding: 14px 14px calc(36px + env(safe-area-inset-bottom, 0px));
+      padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(36px + env(safe-area-inset-bottom, 0px));
       max-width: 640px;
       margin-inline: auto;
       min-height: 100vh;
       min-height: 100dvh;
+    }
+
+    /* Metallisch-silberner Look für Zero Ultra */
+    html[data-theme="zero-ultra"] {
+      background-color: #c1ccd8;
+      background-image:
+        radial-gradient(ellipse 95% 340px at 50% -60px, rgba(255, 255, 255, 0.92), transparent 72%),
+        linear-gradient(180deg, #e7ecf2 0%, #cfd7e2 48%, #c1ccd8 100%);
+      background-repeat: no-repeat;
+    }
+    html[data-theme="zero-ultra"] body {
+      background: transparent;
+    }
+    html[data-theme="zero-ultra"] .location-bar,
+    html[data-theme="zero-ultra"] .theme-btn,
+    html[data-theme="zero-ultra"] .theme-menu {
+      background: linear-gradient(180deg, #f5f8fc 0%, #dfe6ef 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 6px rgba(15, 35, 60, 0.08);
+    }
+    html[data-theme="zero-ultra"] .theme-btn:hover {
+      background: linear-gradient(180deg, #ffffff 0%, #d4dfec 100%);
+      border-color: var(--accent-border);
+    }
+    html[data-theme="zero-ultra"] .chip:not(.active) {
+      background: linear-gradient(180deg, #f4f7fb 0%, #dde5ef 100%);
+    }
+    html[data-theme="zero-ultra"] .card {
+      background: linear-gradient(155deg, #f8fafc 0%, #e4eaf2 52%, #d3dce7 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 8px rgba(15, 35, 60, 0.09);
+    }
+    html[data-theme="zero-ultra"] .card.top-deal {
+      background: linear-gradient(155deg, #f1f6fc 0%, #d9e4f1 55%, #c5d4e5 100%);
+      border-left-color: var(--accent);
+    }
+    html[data-theme="zero-ultra"] input::placeholder {
+      color: #547e9e;
     }
 
     header {
@@ -782,7 +783,7 @@
         id: 'original',
         name: 'Original',
         sub: 'Schwarz & Neon-Grün',
-        metaBg: '#0d0d0d',
+        metaBg: '#95d600',
         canSvg: `
           <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
             <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
@@ -824,7 +825,7 @@
         id: 'mango-loco',
         name: 'Mango Loco',
         sub: 'Blau & Mango-Orange',
-        metaBg: '#081224',
+        metaBg: '#ffa41b',
         canSvg: `
           <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
             <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
@@ -847,7 +848,7 @@
         id: 'pipeline-punch',
         name: 'Pipeline Punch',
         sub: 'Tropen-Pink & Guave',
-        metaBg: '#140910',
+        metaBg: '#ff5ca1',
         canSvg: `
           <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
             <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
@@ -867,7 +868,7 @@
         id: 'pacific-punch',
         name: 'Pacific Punch',
         sub: 'Kirschrot & Retro-Creme',
-        metaBg: '#140909',
+        metaBg: '#ff525e',
         canSvg: `
           <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
             <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
