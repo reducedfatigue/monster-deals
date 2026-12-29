@@ -378,7 +378,7 @@
 
   <script>
     const LOC_STORAGE_KEY = 'monster_deals_location_v1';
-    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v2';
+    const OSM_CACHE_KEY = 'monster_deals_osm_cache_v3';
     const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const VALID_RADII = [15, 25, 50, 100];
     const GPS_TARGET_ACCURACY_M = 250;
@@ -514,10 +514,12 @@
     };
 
     let allDeals = [];
+    let filialenStores = {};
     let activeFilter = 'all';
     let locationState = null;
-    let osmStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+    let osmStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'partial' | 'error'
     let osmDistances = {};
+    let uncheckedStores = [];
     let osmErrorMsg = '';
     let locMessage = '';
     let locMessageIsError = false;
@@ -666,6 +668,16 @@
       return [...set];
     }
 
+    function extractHttpErrorDetail(rawText) {
+      if (!rawText) return '';
+      try {
+        const j = JSON.parse(rawText);
+        if (j && j.error && j.error.message) return String(j.error.message).slice(0, 120);
+        if (j && j.message) return String(j.message).slice(0, 120);
+      } catch (e) {}
+      return rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+    }
+
     async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -674,6 +686,43 @@
       } finally {
         clearTimeout(timer);
       }
+    }
+
+    async function loadFilialen() {
+      try {
+        const res = await fetch('filialen.json?t=' + Date.now());
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.stores && typeof data.stores === 'object') {
+          filialenStores = data.stores;
+        }
+      } catch (e) {}
+    }
+
+    function computeLocalDistances(lat, lon, uniqueStores) {
+      const localFound = {};
+      const missing = [];
+      for (const store of uniqueStores) {
+        const entry = filialenStores[store];
+        const coords = entry && Array.isArray(entry.coords) ? entry.coords : null;
+        if (!coords || !coords.length) {
+          missing.push(store);
+          continue;
+        }
+        let minDist = Infinity;
+        for (let i = 0; i < coords.length; i++) {
+          const p = coords[i];
+          if (!Array.isArray(p) || p.length < 2) continue;
+          const d = haversineKm(lat, lon, Number(p[0]), Number(p[1]));
+          if (d < minDist) minDist = d;
+        }
+        if (Number.isFinite(minDist)) {
+          localFound[store] = Number(minDist.toFixed(2));
+        } else {
+          missing.push(store);
+        }
+      }
+      return { localFound, missing };
     }
 
     async function geocodePlz(plz) {
@@ -691,9 +740,12 @@
         }
       } catch (e) {}
 
-      const nomUrl = `https://nominatim.openstreetmap.org/search?postalcode=${encodeURIComponent(plz)}&countrycodes=de&format=jsonv2&limit=1&accept-language=de`;
+      const nomUrl = `https://nominatim.openstreetmap.org/search?postalcode=${encodeURIComponent(plz)}&countrycodes=de&format=jsonv2&limit=1`;
       const res2 = await fetchWithTimeout(nomUrl, {}, 10000);
-      if (!res2.ok) throw new Error('PLZ-Dienst derzeit nicht erreichbar.');
+      if (!res2.ok) {
+        const detail = extractHttpErrorDetail(await res2.text().catch(() => ''));
+        throw new Error(`PLZ-Dienst nicht erreichbar (HTTP ${res2.status}${detail ? ': ' + detail : ''}).`);
+      }
       const arr = await res2.json();
       if (!Array.isArray(arr) || !arr.length) {
         throw new Error(`PLZ ${plz} wurde in Deutschland nicht gefunden.`);
@@ -723,7 +775,7 @@
       }
     }
 
-    function readOsmCache(lat, lon, radiusKm, uniqueStores) {
+    function readOsmCache(lat, lon, radiusKm, stores) {
       const raw = storageGet(OSM_CACHE_KEY);
       if (!raw) return null;
       try {
@@ -732,8 +784,12 @@
         if (cache.latKey !== lat.toFixed(3) || cache.lonKey !== lon.toFixed(3)) return null;
         if (Number(cache.queryRadiusKm) < radiusKm) return null;
         if (!cache.distances || typeof cache.distances !== 'object') return null;
-        const allCovered = uniqueStores.every(s => Object.prototype.hasOwnProperty.call(cache.distances, s));
-        return allCovered ? cache.distances : null;
+        const out = {};
+        for (const s of stores) {
+          if (!Object.prototype.hasOwnProperty.call(cache.distances, s)) return null;
+          out[s] = cache.distances[s];
+        }
+        return out;
       } catch (e) {
         return null;
       }
@@ -775,14 +831,13 @@
             body,
           }, 24000);
           if (!res.ok) {
-            const errText = await res.text().catch(() => '');
-            const snippet = errText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+            const detail = extractHttpErrorDetail(await res.text().catch(() => ''));
             const base = res.status === 429
               ? 'HTTP 429 (zu viele Anfragen)'
               : res.status === 504
                 ? 'HTTP 504 (Server-Timeout)'
                 : `HTTP ${res.status}`;
-            throw new Error(snippet && res.status === 400 ? `${base}: ${snippet}` : base);
+            throw new Error(detail && res.status === 400 ? `${base}: ${detail}` : base);
           }
           const data = await res.json();
           if (data.remark && /runtime error|timed out|too many|out of memory/i.test(data.remark)) {
@@ -823,10 +878,11 @@
       for (let i = 0; i < rules.length; i++) {
         const { store, rule } = rules[i];
         if (i > 0) await new Promise(r => setTimeout(r, 1100));
-        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(store)}&countrycodes=de&format=jsonv2&bounded=1&viewbox=${viewbox}&limit=10&extratags=1&accept-language=de`;
+        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(store)}&countrycodes=de&format=jsonv2&bounded=1&viewbox=${viewbox}&limit=10&extratags=1`;
         const res = await fetchWithTimeout(url, {}, 12000);
         if (!res.ok) {
-          throw new Error(`Nominatim HTTP ${res.status}`);
+          const detail = extractHttpErrorDetail(await res.text().catch(() => ''));
+          throw new Error(`Nominatim HTTP ${res.status}${detail ? ': ' + detail : ''}`);
         }
         const items = await res.json();
         if (!Array.isArray(items)) continue;
@@ -851,12 +907,12 @@
       return found;
     }
 
-    async function fetchStoreDistances(lat, lon, targetRadiusKm, uniqueStores) {
+    async function fetchLiveStoreDistances(lat, lon, targetRadiusKm, stores) {
       const distances = {};
-      uniqueStores.forEach(s => { distances[s] = null; });
-      if (!uniqueStores.length) return distances;
+      stores.forEach(s => { distances[s] = null; });
+      if (!stores.length) return distances;
 
-      const allRules = uniqueStores.map(store => ({ store, rule: getStoreRule(store) }));
+      const allRules = stores.map(store => ({ store, rule: getStoreRule(store) }));
       const steps = targetRadiusKm > 5 ? [5, targetRadiusKm] : [targetRadiusKm];
 
       let remaining = allRules.slice();
@@ -909,6 +965,7 @@
       const reqId = ++locationReqId;
       locMessage = '';
       locMessageIsError = false;
+      uncheckedStores = [];
 
       if (!locationState) {
         osmStatus = 'idle';
@@ -925,33 +982,52 @@
         return;
       }
 
-      const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, uniqueStores);
-      if (cached) {
-        osmDistances = cached;
+      // 1. Zuerst blitzschnell lokal aus filialen.json berechnen (keine API-Anfrage nötig)
+      const { localFound, missing } = computeLocalDistances(locationState.lat, locationState.lon, uniqueStores);
+      if (!missing.length) {
+        osmDistances = localFound;
         osmStatus = 'ready';
         osmErrorMsg = '';
+        setLocButtonsBusy(false);
         render();
         return;
       }
 
+      // 2. Nur für Märkte, die noch nicht in filialen.json stehen, Cache bzw. Live-API fragen
+      const cached = readOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, missing);
+      if (cached) {
+        osmDistances = { ...localFound, ...cached };
+        osmStatus = 'ready';
+        osmErrorMsg = '';
+        setLocButtonsBusy(false);
+        render();
+        return;
+      }
+
+      osmDistances = { ...localFound };
       osmStatus = 'loading';
       osmErrorMsg = '';
       setLocButtonsBusy(true);
       render();
 
-      const queryRadiusKm = locationState.radiusKm;
       try {
-        const distances = await fetchStoreDistances(locationState.lat, locationState.lon, queryRadiusKm, uniqueStores);
+        const liveDistances = await fetchLiveStoreDistances(locationState.lat, locationState.lon, locationState.radiusKm, missing);
         if (reqId !== locationReqId) return;
-        osmDistances = distances;
+        osmDistances = { ...localFound, ...liveDistances };
         osmStatus = 'ready';
-        writeOsmCache(locationState.lat, locationState.lon, queryRadiusKm, distances);
+        writeOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, liveDistances);
       } catch (e) {
         if (reqId !== locationReqId) return;
         const reason = e && e.message ? ` (${e.message})` : '';
-        osmStatus = 'error';
-        osmDistances = {};
-        osmErrorMsg = `Umkreisprüfung gerade nicht erreichbar${reason} – es werden alle Angebote gezeigt.`;
+        uncheckedStores = missing.slice();
+        if (Object.keys(localFound).length > 0) {
+          osmStatus = 'partial';
+          osmErrorMsg = `Live-Prüfung fehlgeschlagen für ${missing.join(', ')}${reason} – diese Märkte bleiben vorerst sichtbar.`;
+        } else {
+          osmStatus = 'error';
+          osmDistances = {};
+          osmErrorMsg = `Umkreisprüfung gerade nicht erreichbar${reason} – es werden alle Angebote gezeigt.`;
+        }
       } finally {
         if (reqId === locationReqId) {
           setLocButtonsBusy(false);
@@ -967,7 +1043,7 @@
       if (gpsBtn) gpsBtn.disabled = busy;
     }
 
-    function renderLocationStatus(visibleCount, totalCount, hiddenStores) {
+    function renderLocationStatus(visibleCount, totalCount, hiddenEntries) {
       const box = document.getElementById('loc-status');
       if (!locationState && !locMessage && !isLocating) {
         box.hidden = true;
@@ -1018,21 +1094,29 @@
             </span>
           </div>
         `;
-      } else if (locationState && osmStatus === 'ready') {
+      } else if (locationState && (osmStatus === 'ready' || osmStatus === 'partial')) {
         box.classList.add('ready');
         const accStr = locationState.mode === 'gps' && locationState.accuracyM
           ? ` (${escapeHtml(fmtAccuracy(locationState.accuracyM))})`
           : '';
         const coordTitle = `${locationState.lat.toFixed(4)}, ${locationState.lon.toFixed(4)}`;
-        const hiddenLine = hiddenStores.length
-          ? `<div class="loc-hidden-note">Ausgeblendet (&gt; ${locationState.radiusKm} km): ${escapeHtml(hiddenStores.join(', '))}</div>`
+        const hiddenLine = hiddenEntries.length
+          ? `<div class="loc-hidden-note">Ausgeblendet (&gt; ${locationState.radiusKm} km): ${escapeHtml(hiddenEntries.join(', '))}</div>`
           : '';
         let warnLine = '';
+        if (osmStatus === 'partial' && osmErrorMsg) {
+          warnLine += `
+            <div class="loc-warn-note">
+              <span>${escapeHtml(osmErrorMsg)}</span>
+              <button type="button" class="loc-link-btn" id="loc-retry-btn">Nochmal</button>
+            </div>
+          `;
+        }
         if (locationState.mode === 'gps' && locationState.accuracyM && locationState.accuracyM > GPS_COARSE_WARN_M) {
           const warnText = locationState.accuracyM > GPS_VERY_COARSE_M
             ? `Sehr ungenaue Ortung (${fmtAccuracy(locationState.accuracyM)}) – wahrscheinlich IP-/Netzwerk-Standort statt GPS. Für exakte Ergebnisse besser die PLZ eingeben.`
             : `Grobe Ortung (${fmtAccuracy(locationState.accuracyM)}) – z. B. wegen fehlendem GPS oder deaktivierter genauer Standortfreigabe.`;
-          warnLine = `
+          warnLine += `
             <div class="loc-warn-note">
               <span>${escapeHtml(warnText)}</span>
               <button type="button" class="loc-link-btn" id="loc-focus-plz-btn">PLZ eingeben</button>
@@ -1058,7 +1142,7 @@
           if (!locationState) return;
           locationState.enabled = !locationState.enabled;
           saveLocation();
-          if (locationState.enabled && osmStatus !== 'ready') {
+          if (locationState.enabled && osmStatus !== 'ready' && osmStatus !== 'partial') {
             runRadiusCheck();
           } else {
             render();
@@ -1075,6 +1159,7 @@
           locationState = null;
           osmStatus = 'idle';
           osmDistances = {};
+          uncheckedStores = [];
           locMessage = '';
           locMessageIsError = false;
           document.getElementById('plz-input').value = '';
@@ -1156,7 +1241,10 @@
       }
 
       try {
-        const res = await fetch('angebote.json?t=' + Date.now());
+        const [res] = await Promise.all([
+          fetch('angebote.json?t=' + Date.now()),
+          loadFilialen(),
+        ]);
         const data = await res.json();
         document.getElementById('updated').textContent = 'Stand: ' + (data.updated_at || '-');
         const today = todayLocalMidnight();
@@ -1178,24 +1266,27 @@
     function render() {
       const q = document.getElementById('search').value.trim().toLowerCase();
       const sortMode = document.getElementById('sort').value;
-      const radiusActive = Boolean(locationState && locationState.enabled && osmStatus === 'ready');
+      const radiusActive = Boolean(locationState && locationState.enabled && (osmStatus === 'ready' || osmStatus === 'partial'));
 
       const locFiltered = [];
-      const hiddenStoreSet = new Set();
+      const hiddenStoreMap = new Map();
       for (const d of allDeals) {
         if (radiusActive) {
           const dist = osmDistances[d.store];
-          if (typeof dist === 'number' && dist <= locationState.radiusKm) {
+          if (dist === undefined || (typeof dist === 'number' && dist <= locationState.radiusKm)) {
             locFiltered.push(d);
           } else {
-            hiddenStoreSet.add(d.store);
+            hiddenStoreMap.set(d.store, dist);
           }
         } else {
           locFiltered.push(d);
         }
       }
 
-      renderLocationStatus(locFiltered.length, allDeals.length, [...hiddenStoreSet]);
+      const hiddenEntries = [...hiddenStoreMap.entries()].map(([store, dist]) =>
+        typeof dist === 'number' ? `${store} (~${fmtDist(dist)})` : store
+      );
+      renderLocationStatus(locFiltered.length, allDeals.length, hiddenEntries);
 
       let deals = locFiltered.filter(d => {
         if (q && !(d.store || '').toLowerCase().includes(q) && !(d.product || '').toLowerCase().includes(q)) {
