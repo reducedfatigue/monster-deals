@@ -53,6 +53,8 @@ BAD_IMAGE_WORDS = (
     "button", "arrow", "flag", "retailer",
 )
 
+BONIAL_FOLDER_RE = re.compile(r"content-media\.bonial\.biz/([0-9a-f\-]{16,})/", re.I)
+
 STORES = [
     "Netto Marken-Discount", "Netto", "REWE", "EDEKA", "Lidl",
     "Aldi Nord", "Aldi Süd", "Aldi", "Penny", "Kaufland",
@@ -173,7 +175,7 @@ def strip_query(url: str) -> str:
 
 
 def extract_bonial_folder_id(url: str):
-    m = re.match(r"^https?://content-media\.bonial\.biz/([0-9a-f\-]{16,})/", url or "", flags=re.I)
+    m = BONIAL_FOLDER_RE.search(url or "")
     return m.group(1).lower() if m else None
 
 
@@ -200,6 +202,26 @@ def is_bad_image_url(url: str) -> bool:
     if path_low.endswith((".svg", ".gif")):
         return True
     return any(b in path_low for b in BAD_IMAGE_WORDS)
+
+
+def is_foreign_image(url: str, other_folder_ids: set, other_img_bases: set) -> bool:
+    if not url:
+        return True
+    base = strip_query(url)
+    if base in other_img_bases:
+        return True
+    fid = extract_bonial_folder_id(url)
+    if fid and fid in other_folder_ids:
+        return True
+    return False
+
+
+def strip_liter_prices(text: str) -> str:
+    t = re.sub(r"\(\s*\d*\s*l(?:iter)?\s*[:=]?\s*\d+[.,]\d{2}\s*(?:€|eur)?\s*\)", " ", text, flags=re.I)
+    t = re.sub(r"\(\s*\d+[.,]\d{2}\s*(?:€|eur)?\s*/\s*\d*\s*l(?:iter)?\s*\)", " ", t, flags=re.I)
+    t = re.sub(r"\b\d+[.,]\d{2}\s*(?:€|eur)?\s*(?:je|pro|/)\s*\d*\s*l(?:iter)?\b", " ", t, flags=re.I)
+    t = re.sub(r"\b1\s*l(?:iter)?\s*[:=]\s*\d+[.,]\d{2}\s*(?:€|eur)?", " ", t, flags=re.I)
+    return t
 
 
 def decode_html(resp: requests.Response) -> str:
@@ -378,37 +400,40 @@ def download_best_image(image_url: str):
     return raw_bytes, mime, chosen_url
 
 
-def pick_best_image(tag, base_url: str):
+def pick_best_image_from_tag(tag, base_url: str):
     if not tag:
         return None
     candidates = []
 
-    for attr in ("data-srcset", "srcset"):
-        raw = (tag.get(attr) or "").strip()
-        if not raw:
-            continue
-        pairs = re.findall(r"(\S+)\s+(\d+w|[\d.]+x)(?=\s*,|\s*$)", raw, flags=re.I)
-        if pairs:
-            for url_tok, desc in pairs:
-                url_tok = url_tok.strip(",")
-                if not url_tok or url_tok.startswith("data:"):
-                    continue
-                d_low = desc.lower()
-                if d_low.endswith("w"):
-                    score = int(d_low[:-1])
-                else:
-                    score = int(float(d_low[:-1]) * 400)
-                candidates.append((score, url_tok))
-        else:
-            url_tok = raw.strip().split()[0].strip(",")
-            if url_tok and not url_tok.startswith("data:"):
-                candidates.append((450, url_tok))
+    tags_to_check = [tag]
+    parent = getattr(tag, "parent", None)
+    if parent is not None and getattr(parent, "name", None) == "picture":
+        tags_to_check.extend(parent.find_all("source"))
 
-    for attr in ("data-src", "data-lazy-src", "data-original", "src"):
-        val = (tag.get(attr) or "").strip()
-        if val and not val.startswith("data:"):
-            score = 400 if attr == "src" else 500
-            candidates.append((score, val))
+    for t in tags_to_check:
+        for attr in ("data-srcset", "srcset"):
+            raw = (t.get(attr) or "").strip()
+            if not raw:
+                continue
+            pairs = re.findall(r"(\S+)\s+(\d+w|[\d.]+x)(?=\s*,|\s*$)", raw, flags=re.I)
+            if pairs:
+                for url_tok, desc in pairs:
+                    url_tok = url_tok.strip(",")
+                    if not url_tok or url_tok.startswith("data:"):
+                        continue
+                    d_low = desc.lower()
+                    score = int(d_low[:-1]) if d_low.endswith("w") else int(float(d_low[:-1]) * 400)
+                    candidates.append((score, url_tok))
+            else:
+                url_tok = raw.strip().split()[0].strip(",")
+                if url_tok and not url_tok.startswith("data:"):
+                    candidates.append((450, url_tok))
+
+        for attr in ("data-src", "data-lazy-src", "data-original", "src"):
+            val = (t.get(attr) or "").strip()
+            if val and not val.startswith("data:"):
+                score = 400 if attr == "src" else 500
+                candidates.append((score, val))
 
     if not candidates:
         return None
@@ -426,7 +451,7 @@ def pick_best_image(tag, base_url: str):
     return normalized[0][1]
 
 
-def collect_images_from_json_node(node, base_url: str, path="", out=None):
+def collect_images_from_json_node(node, base_url: str, other_folder_ids: set, other_img_bases: set, path="", out=None):
     if out is None:
         out = []
     if isinstance(node, dict):
@@ -446,13 +471,13 @@ def collect_images_from_json_node(node, base_url: str, path="", out=None):
                     )
                     if looks_img:
                         full = urljoin(base_url, s)
-                        if not is_bad_image_url(full):
+                        if not is_bad_image_url(full) and not is_foreign_image(full, other_folder_ids, other_img_bases):
                             out.append((sub_path, full))
             elif isinstance(v, (dict, list)):
-                collect_images_from_json_node(v, base_url, sub_path, out)
+                collect_images_from_json_node(v, base_url, other_folder_ids, other_img_bases, sub_path, out)
     elif isinstance(node, list):
-        for idx, item in enumerate(node[:40]):
-            collect_images_from_json_node(item, base_url, f"{path}[{idx}]", out)
+        for idx, item in enumerate(node[:25]):
+            collect_images_from_json_node(item, base_url, other_folder_ids, other_img_bases, f"{path}[{idx}]", out)
     return out
 
 
@@ -476,12 +501,45 @@ def collect_text_hints_from_json(node, out=None):
             elif isinstance(v, (dict, list)):
                 collect_text_hints_from_json(v, out)
     elif isinstance(node, list):
-        for item in node[:20]:
+        for item in node[:15]:
             collect_text_hints_from_json(item, out)
     return out
 
 
-def extract_from_next_data(soup: BeautifulSoup, base_url: str, folder_id: str, store: str, tag_prefix: str):
+def is_single_offer_node(node: dict, blob: str, folder_id: str, other_folder_ids: set, store: str) -> bool:
+    if len(blob) > 8000:
+        return False
+    blob_low = blob.lower()
+
+    found_folders = {m.lower() for m in BONIAL_FOLDER_RE.findall(blob)}
+    if other_folder_ids & found_folders:
+        return False
+    if len(found_folders) > 2:
+        return False
+
+    if folder_id:
+        if folder_id not in blob_low:
+            return False
+    else:
+        store_token = store.lower().split()[0]
+        if not (store_token in blob_low and "monster" in blob_low and "content-media.bonial.biz" in blob_low):
+            return False
+
+    # Container mit einer Liste mehrerer verschiedener Angebote ablehnen
+    for k, v in node.items():
+        if isinstance(v, list) and len(v) > 1 and str(k).lower() not in ("images", "image", "media", "assets"):
+            child_folders = set()
+            for item in v:
+                if isinstance(item, dict):
+                    item_blob = json.dumps(item, ensure_ascii=False)
+                    child_folders |= {m.lower() for m in BONIAL_FOLDER_RE.findall(item_blob)}
+            if len(child_folders) >= 2:
+                return False
+
+    return True
+
+
+def extract_from_next_data(soup: BeautifulSoup, base_url: str, folder_id: str, store: str, other_folder_ids: set, other_img_bases: set, tag_prefix: str):
     script = soup.find("script", id="__NEXT_DATA__")
     if not script:
         return [], []
@@ -509,28 +567,21 @@ def extract_from_next_data(soup: BeautifulSoup, base_url: str, folder_id: str, s
         except Exception:
             continue
 
-        if len(blob) <= 18000:
-            blob_low = blob.lower()
-            by_folder = bool(folder_id and folder_id in blob_low)
-            by_store = (
-                store.lower().split()[0] in blob_low
-                and "monster" in blob_low
-                and "content-media.bonial.biz" in blob_low
-            )
-            if by_folder or by_store:
-                imgs = collect_images_from_json_node(node, base_url)
-                if imgs:
-                    matched_nodes.append((0 if by_folder else 1, len(blob), node, imgs))
-                    continue
+        if is_single_offer_node(node, blob, folder_id, other_folder_ids, store):
+            imgs = collect_images_from_json_node(node, base_url, other_folder_ids, other_img_bases)
+            if imgs:
+                key_bonus = 0 if len(node) >= 3 else 1
+                matched_nodes.append((key_bonus, len(blob), node, imgs))
 
         for v in node.values():
             if isinstance(v, (dict, list)):
                 stack.append(v)
 
-    matched_nodes.sort(key=lambda x: (x[0], -x[1]))
+    # Aufsteigend nach Größe: den kleinsten Einzel-Angebotsknoten zuerst wählen
+    matched_nodes.sort(key=lambda x: (x[0], x[1]))
     found_imgs = []
     text_hints = []
-    for _, _, node, imgs in matched_nodes[:3]:
+    for _, _, node, imgs in matched_nodes[:2]:
         for kpath, url in imgs:
             found_imgs.append((f"{tag_prefix}:{kpath}", url))
         for h in collect_text_hints_from_json(node):
@@ -540,7 +591,7 @@ def extract_from_next_data(soup: BeautifulSoup, base_url: str, folder_id: str, s
     return found_imgs, text_hints
 
 
-def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str):
+def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str, other_folder_ids: set, other_img_bases: set):
     if not offer_url:
         return [], []
     parsed = urlsplit(offer_url)
@@ -559,22 +610,26 @@ def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str):
         soup = BeautifulSoup(decode_html(resp), "html.parser")
         imgs = []
 
+        # Meta-Tags gehören direkt zu genau diesem Angebot
         for meta_prop in ("og:image", "twitter:image"):
             tag = soup.find("meta", attrs={"property": meta_prop}) or soup.find("meta", attrs={"name": meta_prop})
             if tag and tag.get("content"):
                 full = urljoin(resp.url, tag["content"].strip())
-                if not is_bad_image_url(full):
+                if not is_bad_image_url(full) and not is_foreign_image(full, other_folder_ids, other_img_bases):
                     imgs.append((f"detail-{meta_prop}", full))
 
-        for img_tag in soup.find_all("img"):
-            best = pick_best_image(img_tag, resp.url)
-            if not best or is_bad_image_url(best):
-                continue
-            alt_low = (img_tag.get("alt") or "").lower()
-            if "content-media.bonial.biz" in best.lower() or "monster" in alt_low:
-                imgs.append(("detail-img", best))
+        # <img>-Tags nur übernehmen, wenn sie exakt aus demselben Bonial-Ordner stammen
+        if folder_id:
+            for img_tag in soup.find_all("img"):
+                best = pick_best_image_from_tag(img_tag, resp.url)
+                if not best or is_bad_image_url(best):
+                    continue
+                if extract_bonial_folder_id(best) == folder_id:
+                    imgs.append(("detail-img", best))
 
-        json_imgs, hints = extract_from_next_data(soup, resp.url, folder_id, store, "detail-json")
+        json_imgs, hints = extract_from_next_data(
+            soup, resp.url, folder_id, store, other_folder_ids, other_img_bases, "detail-json"
+        )
         imgs.extend(json_imgs)
 
         for tag in soup.select("p, span, li, div"):
@@ -598,7 +653,7 @@ def score_image_candidate(url: str, label: str, folder_id: str) -> int:
         score += 120
     if any(w in lbl for w in ("dealimage", "offerimage", "flyerimage", "mainimage", "cutout", "clipping")):
         score += 80
-    if "og:image" in lbl:
+    if "og:image" in lbl or "twitter:image" in lbl:
         score += 60
     if "bonial-main" in lbl:
         score += 20
@@ -607,19 +662,18 @@ def score_image_candidate(url: str, label: str, folder_id: str) -> int:
     if "card-img" in lbl:
         score += 25
 
+    if folder_id and extract_bonial_folder_id(url) == folder_id:
+        score += 30
+
     if any(w in lbl or w in clean for w in ("productimage", "product_image", "packshot", "stock")):
         score -= 40
     if any(w in lbl or w in clean for w in ("brochure", "cover", "retailer", "logo")):
         score -= 60
 
-    cand_folder = extract_bonial_folder_id(url)
-    if folder_id and cand_folder and cand_folder != folder_id:
-        score -= 80
-
     return score
 
 
-def build_image_candidates(card: dict, listing_soup: BeautifulSoup) -> list:
+def build_image_candidates(card: dict, listing_soup: BeautifulSoup, other_folder_ids: set, other_img_bases: set) -> list:
     card_url = card.get("image_url")
     store = card["store"]
     folder_id = extract_bonial_folder_id(card_url)
@@ -631,26 +685,29 @@ def build_image_candidates(card: dict, listing_soup: BeautifulSoup) -> list:
         raw_list.append(("card-img", card_url))
 
     if listing_soup is not None:
-        l_imgs, l_hints = extract_from_next_data(listing_soup, MEINPROSPEKT_URL, folder_id, store, "list-json")
+        l_imgs, l_hints = extract_from_next_data(
+            listing_soup, MEINPROSPEKT_URL, folder_id, store, other_folder_ids, other_img_bases, "list-json"
+        )
         raw_list.extend(l_imgs)
         if l_hints:
             print(f"    JSON-Hinweise ({store}): {' | '.join(l_hints[:4])}")
 
-    d_imgs, d_hints = inspect_offer_detail_page(card.get("url"), folder_id, store)
+    d_imgs, d_hints = inspect_offer_detail_page(card.get("url"), folder_id, store, other_folder_ids, other_img_bases)
     raw_list.extend(d_imgs)
     if d_hints:
         print(f"    Detail-Hinweise ({store}): {' | '.join(d_hints[:4])}")
 
-    # Auch für neu entdeckte Bonial-URLs aus JSON/Detailseite main.jpg prüfen
+    # Für neu gefundene URLs dieses Angebots ggf. ebenfalls main.jpg prüfen
     extra_sibs = []
     for _, u in raw_list:
-        for sib in bonial_sibling_main_urls(u):
-            extra_sibs.append(("bonial-main-json", sib))
+        if not is_foreign_image(u, other_folder_ids, other_img_bases):
+            for sib in bonial_sibling_main_urls(u):
+                extra_sibs.append(("bonial-main-json", sib))
     raw_list.extend(extra_sibs)
 
     best_per_base = {}
     for label, url in raw_list:
-        if is_bad_image_url(url):
+        if is_bad_image_url(url) or is_foreign_image(url, other_folder_ids, other_img_bases):
             continue
         base = strip_query(url)
         sc = score_image_candidate(url, label, folder_id)
@@ -658,7 +715,7 @@ def build_image_candidates(card: dict, listing_soup: BeautifulSoup) -> list:
             best_per_base[base] = (sc, url, label)
 
     ordered = sorted(best_per_base.values(), key=lambda x: x[0], reverse=True)
-    print(f"    Bild-Kandidaten ({store}): {len(ordered)} gefunden")
+    print(f"    Bild-Kandidaten ({store}): {len(ordered)} gefunden (fremde Ordner gesperrt: {sorted(other_folder_ids)})")
     for sc, u, lbl in ordered[:6]:
         print(f"      [{sc:>3}] {lbl}: {u}")
     return ordered
@@ -952,7 +1009,7 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         if not re.search(r"\d+[.,]\d{2}", text):
             continue
 
-        img_url = pick_best_image(imgs[0], base_url)
+        img_url = pick_best_image_from_tag(imgs[0], base_url)
         if not img_url:
             continue
 
@@ -966,22 +1023,20 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
 
     cards = []
     for (store, img_url), (_, el, text) in best_per_key.items():
-        no_liter = re.sub(r"\(\s*1\s*l(?:iter)?\s*[:=]\s*\d+[.,]\d{2}\s*\)", " ", text, flags=re.I)
-        no_liter = re.sub(r"\(\s*\d+[.,]\d{2}\s*€?\s*/\s*l(?:iter)?\s*\)", " ", no_liter, flags=re.I)
-        no_liter = re.sub(r"\b\d+[.,]\d{2}\s*€?\s*(?:je|pro|/)\s*l(?:iter)?\b", " ", no_liter, flags=re.I)
+        no_liter = strip_liter_prices(text)
 
         from_m = FROM_PRICE_RE.search(no_liter)
         uvp_m = UVP_RE.search(no_liter)
-        uvp = to_float(uvp_m.group(1)) if uvp_m else None
+        uvp_val = to_float(uvp_m.group(1)) if uvp_m else None
+        uvp = uvp_val if uvp_val is not None and 0.99 <= uvp_val <= 2.99 else None
 
         all_nums = [to_float(x) for x in re.findall(r"(\d+[.,]\d{2})", no_liter) if 0.39 <= to_float(x) <= 2.49]
         teaser_price = to_float(from_m.group(1)) if from_m else (min(all_nums) if all_nums else None)
-        if uvp is None and teaser_price is not None:
-            higher = [n for n in all_nums if 1.19 <= n <= 2.49 and n > teaser_price]
-            uvp = max(higher) if higher else None
 
         if teaser_price is None or teaser_price > 1.79:
             continue
+        if uvp is not None and uvp <= teaser_price:
+            uvp = None
 
         link_tag = el if el.name == "a" and el.get("href") else el.find("a", href=True)
         link_url = urljoin(base_url, link_tag["href"]) if link_tag and link_tag.get("href") else base_url
@@ -1144,9 +1199,9 @@ def analyze_single_image_with_gemini(raw_bytes: bytes, mime: str, chosen_url: st
     return "error", None
 
 
-def analyze_store_candidates(card: dict, listing_soup: BeautifulSoup, exhausted_models: set):
+def analyze_store_candidates(card: dict, listing_soup: BeautifulSoup, other_folder_ids: set, other_img_bases: set, exhausted_models: set):
     store = card["store"]
-    candidates = build_image_candidates(card, listing_soup)
+    candidates = build_image_candidates(card, listing_soup, other_folder_ids, other_img_bases)
     seen_hashes = set()
     best_fallback_url = card.get("image_url")
     best_fallback_set = False
@@ -1155,6 +1210,8 @@ def analyze_store_candidates(card: dict, listing_soup: BeautifulSoup, exhausted_
     for score, cand_url, lbl in candidates:
         if vision_calls >= 3:
             break
+        if is_foreign_image(cand_url, other_folder_ids, other_img_bases):
+            continue
         print(f"    Prüfe Bild-Kandidat [{score}] {lbl}: {cand_url}")
         img_data = download_best_image(cand_url)
         if img_data is None:
@@ -1184,10 +1241,10 @@ def analyze_store_candidates(card: dict, listing_soup: BeautifulSoup, exhausted_
         if status == "ok" and item:
             return item, chosen_url
         if status in ("error", "fatal"):
-            print(f"::warning::Vision-Analyse für {store} abgebrochen (API-Fehler/Timeout) – bestes Kandidatenbild wird hinterlegt.")
+            print(f"::warning::Vision-Analyse für {store} abgebrochen (API-Fehler/Timeout) – bestes eigenes Bild wird hinterlegt.")
             return None, best_fallback_url
 
-    print(f"::warning::Kein Prospektbild mit lesbaren Preisen für {store} unter den geprüften Kandidaten gefunden.")
+    print(f"::warning::Kein Prospektbild mit lesbaren Preisen für {store} unter den eigenen Kandidaten gefunden.")
     return None, best_fallback_url
 
 
@@ -1222,6 +1279,11 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             cards = parse_json_ld_or_next(soup, resp.url, validity_map)
         print(f"Gefundene MeinProspekt-Detailkarten: {len(cards)}")
 
+        # Vorab pro Markt eigene Ordner-ID und eigene Bild-URL erfassen, damit nichts vermischt wird
+        card_folders = {c["store"]: extract_bonial_folder_id(c.get("image_url")) for c in cards}
+        card_img_bases = {c["store"]: strip_query(c.get("image_url")) for c in cards if c.get("image_url")}
+        used_img_bases = set()
+
         has_vision = bool(api_key and primary_model)
         exhausted_models = set()
         results = []
@@ -1230,301 +1292,22 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
             img_url = card.get("image_url")
             store = card["store"]
             v_until = card.get("valid_until")
-            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {v_until} | Karten-Bild={img_url}")
+            own_folder = card_folders.get(store)
+            other_folder_ids = {fid for st, fid in card_folders.items() if st != store and fid and fid != own_folder}
+            other_img_bases = {b for st, b in card_img_bases.items() if st != store and b} | set(used_img_bases)
+
+            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {v_until} | Ordner={own_folder or '-'} | Karten-Bild={img_url}")
 
             ckey = strip_query(img_url)
             cached = vision_cache.get(ckey) if ckey else None
             if cached is None and v_until:
                 cached = vision_by_store.get((store, v_until))
+            if cached is not None and is_foreign_image(cached.get("image_url"), other_folder_ids, other_img_bases):
+                print("    (Cache-Eintrag verworfen – Bild gehört zu anderem Markt!)")
+                cached = None
 
             if cached is not None:
                 cached_copy = dict(cached)
                 cached_copy["valid_from"] = card.get("valid_from") or cached_copy.get("valid_from")
                 cached_copy["valid_until"] = v_until or cached_copy.get("valid_until")
-                cached_copy["url"] = card.get("url") or MEINPROSPEKT_URL
-                cached_copy["_priority"] = 4
-                print("    (Geprüftes Prospekt-Vision-Ergebnis aus Cache wiederverwendet)")
-                results.append(cached_copy)
-                continue
-
-            if has_vision:
-                if idx > 0:
-                    time.sleep(1)
-                vision_item, fallback_img = analyze_store_candidates(card, soup, exhausted_models)
-                if vision_item:
-                    vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
-                    vision_item["_priority"] = 4
-                    results.append(vision_item)
-                    continue
-                if fallback_img:
-                    card["image_url"] = fallback_img
-
-            card["_priority"] = 2
-            results.append(card)
-
-        if not has_vision and cards:
-            print("::warning::GEMINI_API_KEY oder GEMINI_MODEL fehlt -> nur Detailbilder ohne Staffel-/App-Auswertung gespeichert.")
-        return results
-    except Exception as e:
-        print(f"Fehler bei MeinProspekt: {e}")
-        return []
-
-
-def clean_units_and_dates(text: str) -> str:
-    t = text
-    t = re.sub(r"\b(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?:\d{2,4}\b)?", " ", t)
-    t = re.sub(r"\d+[.,]\d{2}\s*(?:€|eur|euro)?\s*(?:/|pro|je)\s*(?:1\s*)?(?:l|liter|kg|g|ml)\b", " ", t, flags=re.I)
-    t = re.sub(r"\(\s*1\s*l(?:iter)?\s*[:=]\s*\d+[.,]\d{2}\s*\)", " ", t, flags=re.I)
-    t = re.sub(r"\b(?:je\s*)?\d+[.,]\d+\s*(?:l|liter|ml)\b", " ", t, flags=re.I)
-    t = re.sub(r"\bzzgl\.?\s*\d+[.,]\d{2}\s*€?\s*(?:pfand)?", " ", t, flags=re.I)
-    t = re.sub(r"\b\d+[.,]\d{2}\s*€?\s*pfand\b", " ", t, flags=re.I)
-    return t
-
-
-def parse_fallback_text(raw_text: str, store_hint=None, url=None, today: date = None):
-    today = today or today_berlin()
-    text = normalize_text(raw_text)
-    if not (10 <= len(text) <= 450):
-        return None
-    if "monster" not in text.lower() and (not url or "monster" not in url.lower()):
-        return None
-    store = store_hint or canonical_store(text)
-    if not store:
-        return None
-
-    v_from, v_until = parse_date_range(text, today=today)
-    if not v_until:
-        v_until = first_capture(SINGLE_DATE_RE, text)
-    if is_expired(v_until, today):
-        return None
-
-    no_units = clean_units_and_dates(text)
-    pfand_s = first_capture(PFAND_RE, text)
-    pfand = to_float(pfand_s) if pfand_s and 0.08 <= to_float(pfand_s) <= 0.50 else None
-    uvp_m = UVP_RE.search(text)
-    uvp = to_float(uvp_m.group(1)) if uvp_m else None
-    note_m = NOTE_RE.search(text)
-    note = note_m.group(1) if note_m else None
-
-    tiers = []
-    consumed = []
-    for m in TIER_AB_RE.finditer(no_units):
-        qty, price = int(m.group(1)), to_float(m.group(2))
-        if 2 <= qty <= 24 and 0.45 <= price <= 1.49:
-            before = no_units[max(0, m.start() - 30):m.start()]
-            after = no_units[m.end():min(len(no_units), m.end() + 25)]
-            sav = SAVINGS_BEFORE_RE.findall(before)
-            pct = DISCOUNT_PCT_RE.search(before[-15:]) or DISCOUNT_PCT_RE.search(after[:15])
-            tiers.append({
-                "min_qty": qty,
-                "price": price,
-                "liter_price": round(price * 2, 2),
-                "discount_pct": int(pct.group(1)) if pct else calc_discount(uvp, price),
-                "savings": to_float(sav[-1]) if sav else None,
-            })
-            consumed.append(m.span())
-
-    rem_chars = list(no_units)
-    for a, b in consumed:
-        for i in range(a, b):
-            rem_chars[i] = " "
-    rem_clean = re.sub(
-        r"\b(?:uvp|statt|normalpreis|einzelpreis)\s*[:=\-]?\s*\d+[.,]\d{2}\s*€?",
-        " ", "".join(rem_chars), flags=re.I,
-    )
-    rem_clean = re.sub(r"\d+[.,]\d{2}\s*€?\s*sparen\b|[-−]\s*\d+[.,]\d{2}\s*€", " ", rem_clean, flags=re.I)
-
-    has_app = bool(APP_KEYWORDS.search(text))
-    app_name_m = APP_NAME_RE.search(text)
-    app_name = app_name_m.group(1).strip() if app_name_m else ("Markt-App" if has_app else None)
-
-    exp_app = first_capture(MIT_APP_RE, rem_clean)
-    exp_no_app = first_capture(NO_APP_RE, rem_clean)
-    app_price = to_float(exp_app) if exp_app and 0.49 <= to_float(exp_app) <= 1.49 else None
-    price_no_app = to_float(exp_no_app) if exp_no_app and 0.49 <= to_float(exp_no_app) <= 1.69 else None
-
-    nums = sorted(set(to_float(x) for x in re.findall(r"(\d+[.,]\d{2})", rem_clean) if 0.49 <= to_float(x) <= 1.49))
-    if has_app:
-        if app_price is None and nums:
-            app_price = nums[0]
-        if price_no_app is None and app_price is not None:
-            others = [p for p in nums if app_price < p <= 1.45 and abs(p - 2 * app_price) > 0.03]
-            if others:
-                price_no_app = others[0]
-    elif price_no_app is None and not tiers and nums:
-        price_no_app = nums[0]
-
-    if not tiers and app_price is None and price_no_app is None:
-        return None
-
-    return {
-        "store": store,
-        "product": "Monster Energy 0,5 l",
-        "volume_l": 0.5,
-        "pfand": pfand,
-        "uvp": uvp,
-        "single_price": uvp if tiers else None,
-        "price_no_app": price_no_app,
-        "app_name": app_name,
-        "app_price": app_price,
-        "tiers": tiers,
-        "note": note,
-        "valid_from": v_from,
-        "valid_until": v_until,
-        "source": "Web-Fallback",
-        "url": url,
-        "_priority": 1,
-    }
-
-
-def scrape_fallback_urls(today: date, skip_stores: set) -> list:
-    found = []
-    for url in FALLBACK_URLS:
-        try:
-            print(f"Fallback-Quelle: {url}")
-            resp = requests.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
-            if resp.status_code != 200 or "fehler" in resp.url.lower():
-                continue
-            soup = BeautifulSoup(decode_html(resp), "html.parser")
-            for block in soup.select("article, tr, li, div[class*='angebot'], div[class*='offer'], div[class*='card']"):
-                text = block.get_text(" ", strip=True)
-                img = block.find("img", alt=True)
-                hint = canonical_store(text) or (canonical_store(img["alt"]) if img else None)
-                if not hint or hint in skip_stores:
-                    continue
-                item = parse_fallback_text(text, store_hint=hint, url=resp.url, today=today)
-                if item:
-                    found.append(item)
-        except Exception as e:
-            print(f"Fallback-Fehler ({url}): {e}")
-    return found
-
-
-def load_active_cached(today: date):
-    vision_cache = {}
-    vision_by_store = {}
-    screenshot_cache = {}
-    if not os.path.exists("angebote.json"):
-        return vision_cache, vision_by_store, screenshot_cache
-    try:
-        with open("angebote.json", "r", encoding="utf-8") as f:
-            old = json.load(f)
-        for d in old.get("deals", []):
-            v_until = d.get("valid_until")
-            if not v_until or is_expired(v_until, today):
-                continue
-            src = d.get("source") or ""
-            vm = (d.get("vision_model") or "").lower()
-            img_url = d.get("image_url") or ""
-            img_low = img_url.lower()
-            has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
-            verified_flyer = (
-                d.get("is_flyer_with_prices") is True
-                or bool(d.get("tiers"))
-                or d.get("app_price") is not None
-                or bool(re.search(r"/main\.(?:jpg|jpeg|png|webp)(?:\?|$)", img_low))
-            )
-            if src == "MeinProspekt (Vision)" and "lite" not in vm and img_url and has_rich_data and verified_flyer:
-                vision_cache[strip_query(img_url)] = d
-                vision_by_store[(d["store"], v_until)] = d
-            elif "Prospekt (Screenshot)" in src:
-                screenshot_cache[(d["store"], v_until)] = d
-    except Exception as e:
-        print(f"Cache konnte nicht gelesen werden: {e}")
-    return vision_cache, vision_by_store, screenshot_cache
-
-
-def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
-    by_store = {}
-    for item in raw_items:
-        if is_expired(item.get("valid_until"), today):
-            continue
-        by_store.setdefault(item["store"], []).append(item)
-
-    for (store, v_until), s_deal in screenshot_cache.items():
-        if is_expired(v_until, today):
-            continue
-        existing = by_store.get(store, [])
-        if any(i.get("_priority", 1) >= 4 for i in existing):
-            continue
-        s_copy = dict(s_deal)
-        s_copy["_priority"] = 3
-        mp_match = next((i for i in existing if i.get("image_url")), None)
-        if mp_match:
-            s_copy["image_url"] = mp_match["image_url"]
-            s_copy["url"] = mp_match.get("url") or s_copy.get("url")
-        by_store.setdefault(store, []).append(s_copy)
-
-    final = []
-    for store, items in by_store.items():
-        items.sort(
-            key=lambda x: (
-                x.get("_priority", 1),
-                len(x.get("tiers") or []),
-                1 if x.get("app_price") is not None else 0,
-                1 if x.get("image_url") else 0,
-            ),
-            reverse=True,
-        )
-        fin = finalize_deal(items[0])
-        if fin:
-            final.append(fin)
-
-    final.sort(key=lambda d: (d["best_price"], 1 if d["best_price_requires_app"] else 0, d["best_price_min_qty"]))
-    return final
-
-
-def run_self_test():
-    today = date(2026, 12, 29)
-    print("=== SELBSTTEST (Stand 29.12.2026) ===")
-    for s in ("Mo. 28.12. - Sa. 2.1.2027", "Mo. 28.12. - So. 3.1.2027"):
-        print(s, "->", parse_date_range(s, today=today))
-    sample_penny = "https://content-media.bonial.biz/e267a83a-a717-426b-a97b-e911626b16c0/138072c2-9237-4e22-9965-4d3553f3f6e1.jpg?impolicy=SEO-OFFER"
-    print("Bonial-Folder:", extract_bonial_folder_id(sample_penny))
-    print("Bonial-Siblings:", bonial_sibling_main_urls(sample_penny))
-    print("Modell-Kette:", get_vision_models("gemini-helium"))
-    fake_packshot_body = {
-        "candidates": [{
-            "content": {
-                "parts": [
-                    {"thought": True, "text": "Nur Dose sichtbar..."},
-                    {"text": '[{"is_flyer_with_prices":false,"store":"Penny","price_no_app":null,"app_price":null,"tiers":[]}]'},
-                ]
-            }
-        }]
-    }
-    print("Packshot-Gate-Test:", parse_gemini_json(extract_gemini_text(fake_packshot_body)))
-
-
-def fetch_deals():
-    today = today_berlin()
-    vision_cache, vision_by_store, screenshot_cache = load_active_cached(today)
-    print(f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | Cache: {len(vision_cache)} Vision, {len(screenshot_cache)} Screenshot")
-
-    mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store)
-    covered_stores = {i["store"] for i in mp_items} | {s for (s, _) in screenshot_cache}
-    fb_items = scrape_fallback_urls(today, skip_stores=covered_stores)
-
-    final_deals = merge_all(mp_items + fb_items, screenshot_cache, today)
-
-    output = {
-        "updated_at": datetime.now(BERLIN_TZ).strftime("%d.%m.%Y %H:%M"),
-        "deals": final_deals,
-    }
-    with open("angebote.json", "w", encoding="utf-8") as f:
-        json.dump(output, f, ensure_ascii=False, indent=2)
-
-    print(f"Fertig: {len(final_deals)} gültige Angebote gespeichert.")
-    for d in final_deals:
-        print(
-            f" -> {d['store']}: ab {d['best_price']:.2f} € | "
-            f"Staffeln={len(d['tiers'])} | App={d['app_price']} | OhneApp={d['price_no_app']} | "
-            f"bis {d.get('valid_until') or '-'} | Quelle: {d['source']} | Bild={d.get('image_url')}"
-        )
-
-
-if __name__ == "__main__":
-    if "--test" in sys.argv:
-        run_self_test()
-    else:
-        fetch_deals()
+                cached_copy["url"] = card.get("url") or MEINPROSPEKT_
