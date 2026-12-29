@@ -136,7 +136,7 @@
       font-size: 0.92rem;
     }
     .controls input[type="text"] { flex: 1; min-width: 0; }
-    .controls select { max-width: 195px; }
+    .controls select { width: 100%; }
 
     .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
     .chip {
@@ -399,7 +399,6 @@
   </section>
 
   <div class="controls">
-    <input type="text" id="search" placeholder="Markt filtern (z. B. Netto, Budni, Didi Durstig)...">
     <select id="sort" aria-label="Sortierung">
       <option value="effective">Bester Dosenpreis</option>
       <option value="single_any">1 Dose (mit App)</option>
@@ -2231,7 +2230,6 @@
     }
 
     function render() {
-      const q = document.getElementById('search').value.trim().toLowerCase();
       const sortMode = document.getElementById('sort').value;
       const radiusActive = Boolean(locationState && locationState.enabled && (osmStatus === 'ready' || osmStatus === 'partial'));
 
@@ -2256,9 +2254,6 @@
       renderLocationStatus(locFiltered.length, allDeals.length, hiddenEntries);
 
       let deals = locFiltered.filter(d => {
-        if (q && !(d.store || '').toLowerCase().includes(q) && !(d.product || '').toLowerCase().includes(q)) {
-          return false;
-        }
         if (activeFilter === 'top') return d.best_price <= 0.89;
         if (activeFilter === 'no_app') return d.price_no_app !== null || (!d.app_only && !d.best_price_is_from);
         if (activeFilter === 'tier') return d.tiers.length > 0;
@@ -2618,7 +2613,6 @@
       runRadiusCheck();
     });
 
-    document.getElementById('search').addEventListener('input', render);
     document.getElementById('sort').addEventListener('change', render);
     document.querySelectorAll('.chip').forEach(btn => {
       btn.addEventListener('click', () => {
