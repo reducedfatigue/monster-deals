@@ -297,20 +297,6 @@
       position: absolute;
       top: calc(100% + 6px);
       right: 0;
-      width: 228px;
-      max-height: 62vh;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      padding: 5px;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: var(--card);
-      box-shadow: var(--menu-shadow);
-    }
-    .theme-menu {
-      position: absolute;
-      top: calc(100% + 6px);
-      right: 0;
       width: 256px;
       max-height: 62vh;
       overflow-y: auto;
@@ -357,7 +343,14 @@
       cursor: pointer;
       transition: background 0.12s ease, border-color 0.12s ease;
     }
-    .theme-opt[aria-selected="true"] .theme-opt-check { opacity: 1; }
+    .theme-opt:hover { background: var(--surface-subtle); }
+    .theme-opt:focus-visible { outline: none; border-color: var(--accent); }
+    .theme-opt[aria-selected="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+    .theme-opt-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
+    .theme-opt-name { font-size: 0.84rem; font-weight: 700; line-height: 1.25; min-width: 0; flex: 1; }
     .theme-can { display: block; flex-shrink: 0; }
 
     @media (max-width: 420px) {
@@ -1757,11 +1750,7 @@
         const optionsHtml = items.map(t => `
           <button type="button" role="option" class="theme-opt" data-theme-id="${escapeHtml(t.id)}" aria-selected="false">
             <span class="theme-opt-icon" aria-hidden="true">${t.canSvg}</span>
-            <span class="theme-opt-text">
-              <span class="theme-opt-name">${escapeHtml(t.name)}</span>
-              <span class="theme-opt-sub">${escapeHtml(t.sub)}</span>
-            </span>
-            <span class="theme-opt-check" aria-hidden="true">✓</span>
+            <span class="theme-opt-name">${escapeHtml(t.name)}</span>
           </button>
         `).join('');
         return `
