@@ -10,7 +10,7 @@
   <link rel="apple-touch-icon" href="icon-192.png?v=2">
   <title>Monster Deal Finder</title>
   <!-- Lädt alle Sorten-Designs (inkl. Statusleisten-Farbe) vor dem ersten Render -->
-  <script src="themes.js?v=1"></script>
+  <script src="themes.js?v=2"></script>
   <style>
     /* Basis-Designs (werden in themes.js über keepCss: true beibehalten) */
     :root,
@@ -307,13 +307,48 @@
       background: var(--card);
       box-shadow: var(--menu-shadow);
     }
+    .theme-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      width: 256px;
+      max-height: 62vh;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 0 5px 5px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      box-shadow: var(--menu-shadow);
+    }
     .theme-menu[hidden] { display: none; }
+    .theme-group + .theme-group {
+      margin-top: 4px;
+      padding-top: 4px;
+      border-top: 1px solid var(--surface-line);
+    }
+    .theme-group-label {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 7px 9px 4px;
+      font-size: 0.66rem;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      color: var(--muted);
+      background: var(--card);
+    }
+    html[data-theme="zero-ultra"] .theme-group-label {
+      background: #edf2f8;
+    }
     .theme-opt {
       display: flex;
       align-items: center;
       gap: 9px;
       width: 100%;
       padding: 7px 9px;
+      scroll-margin-top: 28px;
       border: 1px solid transparent;
       border-radius: 8px;
       background: transparent;
@@ -321,23 +356,6 @@
       text-align: left;
       cursor: pointer;
       transition: background 0.12s ease, border-color 0.12s ease;
-    }
-    .theme-opt:hover { background: var(--surface-subtle); }
-    .theme-opt:focus-visible { outline: none; border-color: var(--accent); }
-    .theme-opt[aria-selected="true"] {
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-    }
-    .theme-opt-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
-    .theme-opt-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-    .theme-opt-name { font-size: 0.84rem; font-weight: 700; line-height: 1.2; }
-    .theme-opt-sub { font-size: 0.7rem; color: var(--muted); line-height: 1.2; margin-top: 1px; }
-    .theme-opt-check {
-      font-size: 0.86rem;
-      font-weight: 900;
-      color: var(--accent);
-      opacity: 0;
-      flex-shrink: 0;
     }
     .theme-opt[aria-selected="true"] .theme-opt-check { opacity: 1; }
     .theme-can { display: block; flex-shrink: 0; }
@@ -1726,16 +1744,33 @@
         return;
       }
 
-      menu.innerHTML = THEMES.map(t => `
-        <button type="button" role="option" class="theme-opt" data-theme-id="${escapeHtml(t.id)}" aria-selected="false">
-          <span class="theme-opt-icon" aria-hidden="true">${t.canSvg}</span>
-          <span class="theme-opt-text">
-            <span class="theme-opt-name">${escapeHtml(t.name)}</span>
-            <span class="theme-opt-sub">${escapeHtml(t.sub)}</span>
-          </span>
-          <span class="theme-opt-check" aria-hidden="true">✓</span>
-        </button>
-      `).join('');
+      const groups = new Map();
+      THEMES.forEach(t => {
+        const cat = t.category || 'Weitere';
+        if (!groups.has(cat)) groups.set(cat, []);
+        groups.get(cat).push(t);
+      });
+
+      let groupIdx = 0;
+      menu.innerHTML = [...groups.entries()].map(([cat, items]) => {
+        const labelId = `theme-group-${groupIdx++}`;
+        const optionsHtml = items.map(t => `
+          <button type="button" role="option" class="theme-opt" data-theme-id="${escapeHtml(t.id)}" aria-selected="false">
+            <span class="theme-opt-icon" aria-hidden="true">${t.canSvg}</span>
+            <span class="theme-opt-text">
+              <span class="theme-opt-name">${escapeHtml(t.name)}</span>
+              <span class="theme-opt-sub">${escapeHtml(t.sub)}</span>
+            </span>
+            <span class="theme-opt-check" aria-hidden="true">✓</span>
+          </button>
+        `).join('');
+        return `
+          <div class="theme-group" role="group" aria-labelledby="${labelId}">
+            <div class="theme-group-label" id="${labelId}" role="presentation">${escapeHtml(cat)}</div>
+            ${optionsHtml}
+          </div>
+        `;
+      }).join('');
 
       const savedTheme = storageGet(THEME_STORAGE_KEY) || 'original';
       applyTheme(savedTheme, false);
