@@ -9,30 +9,10 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg?v=2">
   <link rel="apple-touch-icon" href="icon-192.png?v=2">
   <title>Monster Deal Finder</title>
-  <script>
-    (function () {
-      var bgMap = {
-        'original': '#95d600',
-        'zero-ultra': '#cfd7e2',
-        'mango-loco': '#ffa41b',
-        'pipeline-punch': '#ff5ca1',
-        'pacific-punch': '#ff525e'
-      };
-      try {
-        var saved = localStorage.getItem('monster_deals_theme_v1');
-        var theme = saved && Object.prototype.hasOwnProperty.call(bgMap, saved) ? saved : 'original';
-        document.documentElement.setAttribute('data-theme', theme);
-        var oldMeta = document.getElementById('theme-meta-color');
-        if (oldMeta) oldMeta.remove();
-        var meta = document.createElement('meta');
-        meta.name = 'theme-color';
-        meta.id = 'theme-meta-color';
-        meta.content = bgMap[theme];
-        document.head.appendChild(meta);
-      } catch (e) {}
-    })();
-  </script>
+  <!-- Lädt alle Sorten-Designs (inkl. Statusleisten-Farbe) vor dem ersten Render -->
+  <script src="themes.js?v=1"></script>
   <style>
+    /* Basis-Designs (werden in themes.js über keepCss: true beibehalten) */
     :root,
     html[data-theme="original"] {
       color-scheme: dark;
@@ -102,6 +82,11 @@
       --tier-box-bg: rgba(255, 255, 255, 0.42);
       --panel-dark: #d9e2ec;
       --menu-shadow: 0 12px 28px rgba(15, 35, 60, 0.2);
+      background-color: #c1ccd8;
+      background-image:
+        radial-gradient(ellipse 95% 340px at 50% -60px, rgba(255, 255, 255, 0.92), transparent 72%),
+        linear-gradient(180deg, #e7ecf2 0%, #cfd7e2 48%, #c1ccd8 100%);
+      background-repeat: no-repeat;
     }
 
     html[data-theme="mango-loco"] {
@@ -209,35 +194,7 @@
       --menu-shadow: 0 12px 28px rgba(10, 2, 2, 0.65);
     }
 
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    html {
-      min-height: 100%;
-      background-color: var(--bg);
-      background-image: radial-gradient(ellipse 90% 340px at 50% -60px, var(--bg-glow), transparent 72%);
-      background-repeat: no-repeat;
-    }
-    body {
-      margin: 0;
-      background: transparent;
-      color: var(--text);
-      padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(36px + env(safe-area-inset-bottom, 0px));
-      max-width: 640px;
-      margin-inline: auto;
-      min-height: 100vh;
-      min-height: 100dvh;
-    }
-
-    /* Metallisch-silberner Look für Zero Ultra */
-    html[data-theme="zero-ultra"] {
-      background-color: #c1ccd8;
-      background-image:
-        radial-gradient(ellipse 95% 340px at 50% -60px, rgba(255, 255, 255, 0.92), transparent 72%),
-        linear-gradient(180deg, #e7ecf2 0%, #cfd7e2 48%, #c1ccd8 100%);
-      background-repeat: no-repeat;
-    }
-    html[data-theme="zero-ultra"] body {
-      background: transparent;
-    }
+    /* Metallisch-silberne Oberflächen für Zero Ultra */
     html[data-theme="zero-ultra"] .location-bar,
     html[data-theme="zero-ultra"] .theme-btn,
     html[data-theme="zero-ultra"] .theme-menu {
@@ -258,6 +215,24 @@
     }
     html[data-theme="zero-ultra"] input::placeholder {
       color: #547e9e;
+    }
+
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    html {
+      min-height: 100%;
+      background-color: var(--bg);
+      background-image: radial-gradient(ellipse 90% 340px at 50% -60px, var(--bg-glow), transparent 72%);
+      background-repeat: no-repeat;
+    }
+    body {
+      margin: 0;
+      background: transparent;
+      color: var(--text);
+      padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(36px + env(safe-area-inset-bottom, 0px));
+      max-width: 640px;
+      margin-inline: auto;
+      min-height: 100vh;
+      min-height: 100dvh;
     }
 
     header {
@@ -282,7 +257,7 @@
     .brand-logo { width: 22px; height: 26px; flex-shrink: 0; }
     .updated { font-size: 0.76rem; color: var(--muted); white-space: nowrap; }
 
-    /* Custom Sorten-Design-Dropdown */
+    /* Sorten-Design-Dropdown */
     .theme-picker { position: relative; z-index: 200; flex-shrink: 0; }
     .theme-btn {
       display: inline-flex;
@@ -301,6 +276,7 @@
     }
     .theme-btn:hover { border-color: var(--accent-border); background: var(--card-top); }
     .theme-btn:focus-visible { outline: none; border-color: var(--accent); }
+    .theme-btn:disabled { opacity: 0.6; cursor: default; }
     .theme-btn-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
     .theme-chevron {
       width: 7px;
@@ -321,7 +297,10 @@
       position: absolute;
       top: calc(100% + 6px);
       right: 0;
-      width: 224px;
+      width: 228px;
+      max-height: 62vh;
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 5px;
       border-radius: 12px;
       border: 1px solid var(--border);
@@ -369,6 +348,7 @@
       .theme-btn { padding: 5px 9px 5px 7px; font-size: 0.78rem; gap: 6px; }
     }
 
+    /* Umkreissuche */
     .location-bar {
       background: var(--card);
       border: 1px solid var(--border);
@@ -471,7 +451,8 @@
       .loc-btn { flex: 1 1 0; text-align: center; }
     }
 
-    .controls { display: flex; gap: 8px; margin-bottom: 16px; }
+    /* Sortierung */
+    .controls { margin-bottom: 16px; }
     .controls select {
       width: 100%;
       padding: 10px 12px;
@@ -482,6 +463,7 @@
       font-size: 0.92rem;
     }
 
+    /* Angebotskarten */
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -511,9 +493,7 @@
       color: var(--logo-fg, #f3f3f3);
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
     }
-    .store-logo.has-img {
-      background: #fff;
-    }
+    .store-logo.has-img { background: #fff; }
     .store-logo-img {
       position: absolute;
       inset: 2px;
@@ -790,7 +770,7 @@
   </div>
 
   <div id="list"></div>
-  <div id="lightbox" onclick="this.classList.remove('open')">
+  <div id="lightbox">
     <img id="lightbox-img" src="" referrerpolicy="no-referrer" alt="Prospekt-Detailbild vergrößert">
   </div>
 
@@ -810,116 +790,9 @@
       'https://overpass.kumi.systems/api/interpreter',
     ];
 
-    const THEMES = [
-      {
-        id: 'original',
-        name: 'Original',
-        sub: 'Schwarz & Neon-Grün',
-        metaBg: '#95d600',
-        canSvg: `
-          <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
-            <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
-            <rect x="3" y="5" width="18" height="26.5" rx="2.6" fill="#121412"/>
-            <rect x="3" y="6.8" width="18" height="1.8" fill="#95d600"/>
-            <rect x="3" y="28.5" width="18" height="1.3" fill="#65a30d"/>
-            <path d="M7.2 11.2 L8.7 13.5 L7.9 25.5 L7.1 13.5 Z" fill="#95d600"/>
-            <path d="M11.3 10.2 L12.9 13.2 L12 26.8 L11.1 13.2 Z" fill="#95d600"/>
-            <path d="M15.4 11.4 L16.8 13.7 L16 25.2 L15.2 13.7 Z" fill="#95d600"/>
-            <rect x="5" y="5.8" width="2.6" height="25" rx="1.2" fill="rgba(255,255,255,0.18)"/>
-            <rect x="17" y="5.8" width="2.8" height="25" rx="1" fill="rgba(0,0,0,0.34)"/>
-            <path d="M4.2 5.4 L5.9 2.4 H18.1 L19.8 5.4 Z" fill="#cbd5e1"/>
-            <rect x="5.2" y="1.4" width="13.6" height="1.8" rx="0.9" fill="#95d600"/>
-          </svg>`,
-      },
-      {
-        id: 'zero-ultra',
-        name: 'Zero Ultra',
-        sub: 'Weiß, Silber & Eisblau',
-        metaBg: '#cfd7e2',
-        canSvg: `
-          <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
-            <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#8b9ab0"/>
-            <rect x="3" y="5" width="18" height="26.5" rx="2.6" fill="#edf2f7" stroke="#94a3b8" stroke-width="0.9"/>
-            <polygon points="3,9 12,16 3,24" fill="#c7d2df"/>
-            <polygon points="21,7 12,17 21,26" fill="#b8c6d6"/>
-            <polygon points="6,31 12,23 18,31" fill="#d4dde8"/>
-            <path d="M7.2 11.2 L8.7 13.5 L7.9 25.5 L7.1 13.5 Z" fill="#8b9ab0"/>
-            <path d="M11.3 10.2 L12.9 13.2 L12 26.8 L11.1 13.2 Z" fill="#64748b"/>
-            <path d="M15.4 11.4 L16.8 13.7 L16 25.2 L15.2 13.7 Z" fill="#8b9ab0"/>
-            <rect x="3" y="27.4" width="18" height="1.6" fill="#0074c2"/>
-            <rect x="4.8" y="5.8" width="2.5" height="24.8" rx="1.1" fill="rgba(255,255,255,0.78)"/>
-            <rect x="17.1" y="5.8" width="2.6" height="24.8" rx="1" fill="rgba(71,85,105,0.22)"/>
-            <path d="M4.2 5.4 L5.9 2.4 H18.1 L19.8 5.4 Z" fill="#cbd5e1"/>
-            <rect x="5.2" y="1.4" width="13.6" height="1.8" rx="0.9" fill="#0074c2"/>
-          </svg>`,
-      },
-      {
-        id: 'mango-loco',
-        name: 'Mango Loco',
-        sub: 'Blau & Mango-Orange',
-        metaBg: '#ffa41b',
-        canSvg: `
-          <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
-            <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
-            <rect x="3" y="5" width="18" height="26.5" rx="2.6" fill="#0d2f6b"/>
-            <rect x="3" y="21" width="18" height="10.5" rx="1.8" fill="#00a8c6"/>
-            <circle cx="8" cy="24.5" r="1.5" fill="#ffa41b"/>
-            <circle cx="16.2" cy="25.5" r="1.4" fill="#ff5e7e"/>
-            <circle cx="12" cy="28" r="1.2" fill="#ffe066"/>
-            <rect x="3" y="6.6" width="18" height="2.2" fill="#ffa41b"/>
-            <path d="M7.2 11 L8.7 13.4 L7.9 23.2 L7.1 13.4 Z" fill="#ffa41b"/>
-            <path d="M11.3 10 L12.9 13.1 L12 24.4 L11.1 13.1 Z" fill="#ffb833"/>
-            <path d="M15.4 11.2 L16.8 13.6 L16 23 L15.2 13.6 Z" fill="#ffa41b"/>
-            <rect x="5" y="5.8" width="2.6" height="25" rx="1.2" fill="rgba(255,255,255,0.2)"/>
-            <rect x="17" y="5.8" width="2.8" height="25" rx="1" fill="rgba(0,0,0,0.28)"/>
-            <path d="M4.2 5.4 L5.9 2.4 H18.1 L19.8 5.4 Z" fill="#cbd5e1"/>
-            <rect x="5.2" y="1.4" width="13.6" height="1.8" rx="0.9" fill="#ffa41b"/>
-          </svg>`,
-      },
-      {
-        id: 'pipeline-punch',
-        name: 'Pipeline Punch',
-        sub: 'Tropen-Pink & Guave',
-        metaBg: '#ff5ca1',
-        canSvg: `
-          <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
-            <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
-            <rect x="3" y="5" width="18" height="26.5" rx="2.6" fill="#ec4899"/>
-            <path d="M3 19 Q9 15 12 19 T21 18 V31.5 H3 Z" fill="#9d174d"/>
-            <path d="M3 25 Q9 22 14 26 T21 24 V31.5 H3 Z" fill="#ff7a59"/>
-            <path d="M7.2 10.6 L8.7 13 L7.9 23.8 L7.1 13 Z" fill="#ffe4b5"/>
-            <path d="M11.3 9.7 L12.9 12.7 L12 25 L11.1 12.7 Z" fill="#fff1d6"/>
-            <path d="M15.4 10.8 L16.8 13.2 L16 23.6 L15.2 13.2 Z" fill="#ffe4b5"/>
-            <rect x="5" y="5.8" width="2.6" height="25" rx="1.2" fill="rgba(255,255,255,0.22)"/>
-            <rect x="17" y="5.8" width="2.8" height="25" rx="1" fill="rgba(0,0,0,0.24)"/>
-            <path d="M4.2 5.4 L5.9 2.4 H18.1 L19.8 5.4 Z" fill="#cbd5e1"/>
-            <rect x="5.2" y="1.4" width="13.6" height="1.8" rx="0.9" fill="#ff66b2"/>
-          </svg>`,
-      },
-      {
-        id: 'pacific-punch',
-        name: 'Pacific Punch',
-        sub: 'Kirschrot & Retro-Creme',
-        metaBg: '#ff525e',
-        canSvg: `
-          <svg class="theme-can" width="18" height="27" viewBox="0 0 24 36" aria-hidden="true">
-            <rect x="4.5" y="31" width="15" height="2.8" rx="1.2" fill="#94a3b8"/>
-            <rect x="3" y="5" width="18" height="26.5" rx="2.6" fill="#c1121f"/>
-            <rect x="3" y="10" width="18" height="17" fill="#f3d69b"/>
-            <rect x="3" y="10" width="18" height="1.5" fill="#780000"/>
-            <rect x="3" y="25.5" width="18" height="1.5" fill="#780000"/>
-            <path d="M7.2 12.2 L8.7 14.3 L7.9 23.8 L7.1 14.3 Z" fill="#a4161a"/>
-            <path d="M11.3 11.4 L12.9 14 L12 24.6 L11.1 14 Z" fill="#780000"/>
-            <path d="M15.4 12.3 L16.8 14.4 L16 23.6 L15.2 14.4 Z" fill="#a4161a"/>
-            <rect x="5" y="5.8" width="2.6" height="25" rx="1.2" fill="rgba(255,255,255,0.2)"/>
-            <rect x="17" y="5.8" width="2.8" height="25" rx="1" fill="rgba(0,0,0,0.26)"/>
-            <path d="M4.2 5.4 L5.9 2.4 H18.1 L19.8 5.4 Z" fill="#cbd5e1"/>
-            <rect x="5.2" y="1.4" width="13.6" height="1.8" rx="0.9" fill="#f3d69b"/>
-          </svg>`,
-      },
-    ];
+    const THEMES = Array.isArray(window.MONSTER_THEMES) ? window.MONSTER_THEMES : [];
 
-    // Händler-Logos (Domain -> echtes Favicon via Google-Dienst, sonst farbiges Monogramm)
+    // Händler-Logos (Domain -> Favicon via Google-Dienst, sonst farbiges Monogramm)
     const STORE_LOGOS = {
       'netto marken-discount': { domain: 'netto-online.de', bg: '#ffe000', fg: '#e30613', abbr: 'N' },
       'netto mit dem scottie': { domain: 'netto.de', bg: '#ffe000', fg: '#111111', abbr: 'NS' },
@@ -1276,19 +1149,13 @@
         overpass: 'aldi',
         shopTypes: SHOP_SUPERMARKET,
         nominatim: ['ALDI Nord', 'ALDI'],
-        match: tags => {
-          const all = extractTagText(tags);
-          return /aldi/i.test(extractPrimaryTagText(tags)) && /nord/i.test(all);
-        },
+        match: tags => /aldi/i.test(extractPrimaryTagText(tags)) && /nord/i.test(extractTagText(tags)),
       },
       'aldi süd': {
         overpass: 'aldi',
         shopTypes: SHOP_SUPERMARKET,
         nominatim: ['ALDI SÜD', 'ALDI'],
-        match: tags => {
-          const all = extractTagText(tags);
-          return /aldi/i.test(extractPrimaryTagText(tags)) && /s(ü|ue|u)d/i.test(all);
-        },
+        match: tags => /aldi/i.test(extractPrimaryTagText(tags)) && /s(ü|ue|u)d/i.test(extractTagText(tags)),
       },
       'aldi': {
         overpass: 'aldi',
@@ -1348,10 +1215,7 @@
         overpass: 'globus',
         shopTypes: SHOP_SUPER_DEPT,
         nominatim: ['Globus'],
-        match: tags => {
-          const bn = extractPrimaryTagText(tags);
-          return /(^|[^a-zäöüß])globus($|[^a-zäöüß])/i.test(bn) && !/baumarkt/i.test(extractTagText(tags));
-        },
+        match: tags => /(^|[^a-zäöüß])globus($|[^a-zäöüß])/i.test(extractPrimaryTagText(tags)) && !/baumarkt/i.test(extractTagText(tags)),
       },
       'norma': {
         overpass: 'norma',
@@ -1645,7 +1509,6 @@
     let osmDistances = {};
     let osmNearestCoords = {};
     let distanceSourceLabel = '';
-    let uncheckedStores = [];
     let osmErrorMsg = '';
     let locMessage = '';
     let locMessageIsError = false;
@@ -1697,10 +1560,7 @@
 
     function getStoreLogoMeta(storeName) {
       const normKey = normalizeStoreKey(storeName);
-      let entry = STORE_LOGOS[normKey];
-      if (!entry) {
-        entry = STORE_LOGOS[resolveRuleKey(storeName)];
-      }
+      const entry = STORE_LOGOS[normKey] || STORE_LOGOS[resolveRuleKey(storeName)];
       if (entry) {
         return {
           domain: entry.domain || null,
@@ -1839,6 +1699,7 @@
     }
 
     function applyTheme(themeId, persist = true) {
+      if (!THEMES.length) return;
       const theme = THEMES.find(t => t.id === themeId) || THEMES[0];
       document.documentElement.setAttribute('data-theme', theme.id);
       setSystemBarColor(theme.metaBg);
@@ -1858,8 +1719,15 @@
       const menu = document.getElementById('theme-menu');
       if (!picker || !btn || !menu) return;
 
+      if (!THEMES.length) {
+        console.warn('themes.js konnte nicht geladen werden – Standarddesign bleibt aktiv.');
+        btn.disabled = true;
+        btn.title = 'themes.js nicht gefunden';
+        return;
+      }
+
       menu.innerHTML = THEMES.map(t => `
-        <button type="button" role="option" class="theme-opt" data-theme-id="${t.id}" aria-selected="false">
+        <button type="button" role="option" class="theme-opt" data-theme-id="${escapeHtml(t.id)}" aria-selected="false">
           <span class="theme-opt-icon" aria-hidden="true">${t.canSvg}</span>
           <span class="theme-opt-text">
             <span class="theme-opt-name">${escapeHtml(t.name)}</span>
@@ -1883,7 +1751,10 @@
         menu.hidden = false;
         btn.setAttribute('aria-expanded', 'true');
         const current = menu.querySelector('.theme-opt[aria-selected="true"]') || menu.querySelector('.theme-opt');
-        if (current) current.focus();
+        if (current) {
+          current.focus();
+          current.scrollIntoView({ block: 'nearest' });
+        }
       };
 
       btn.addEventListener('click', () => {
@@ -1965,11 +1836,8 @@
     }
 
     function saveLocation() {
-      if (!locationState) {
-        storageRemove(LOC_STORAGE_KEY);
-      } else {
-        storageSet(LOC_STORAGE_KEY, JSON.stringify(locationState));
-      }
+      if (!locationState) storageRemove(LOC_STORAGE_KEY);
+      else storageSet(LOC_STORAGE_KEY, JSON.stringify(locationState));
     }
 
     function haversineKm(lat1, lon1, lat2, lon2) {
@@ -2050,15 +1918,11 @@
       }
       const normTarget = normalizeStoreKey(storeName);
       for (const key of Object.keys(filialenStores)) {
-        if (normalizeStoreKey(key) === normTarget) {
-          return filialenStores[key];
-        }
+        if (normalizeStoreKey(key) === normTarget) return filialenStores[key];
       }
       const ruleTarget = resolveRuleKey(storeName);
       for (const key of Object.keys(filialenStores)) {
-        if (resolveRuleKey(key) === ruleTarget) {
-          return filialenStores[key];
-        }
+        if (resolveRuleKey(key) === ruleTarget) return filialenStores[key];
       }
       return null;
     }
@@ -2158,8 +2022,7 @@
         const addr = data.address || {};
         const city = addr.city || addr.town || addr.village || addr.municipality || addr.suburb || addr.county || '';
         const plz = addr.postcode || '';
-        const label = [plz, city].filter(Boolean).join(' ');
-        return label || 'Aktueller Standort';
+        return [plz, city].filter(Boolean).join(' ') || 'Aktueller Standort';
       } catch (e) {
         return 'Aktueller Standort';
       }
@@ -2235,9 +2098,7 @@
       const clauseSet = new Set();
 
       if (chunkRules.length === 1 && typeof chunkRules[0].rule.customClauses === 'function') {
-        for (const c of chunkRules[0].rule.customClauses(bbox)) {
-          clauseSet.add(c);
-        }
+        for (const c of chunkRules[0].rule.customClauses(bbox)) clauseSet.add(c);
       } else {
         const patterns = [...new Set(chunkRules.map(r => r.rule.overpass).filter(p => p && p !== 'a^'))];
         if (!patterns.length) return { found: {}, foundCoords: {} };
@@ -2289,11 +2150,9 @@
             const dist = haversineKm(lat, lon, elLat, elLon);
             if (dist > radiusKm) continue;
             for (const { store, rule } of chunkRules) {
-              if (rule.match(tags)) {
-                if (found[store] === undefined || dist < found[store]) {
-                  found[store] = Number(dist.toFixed(2));
-                  foundCoords[store] = [elLat, elLon];
-                }
+              if (rule.match(tags) && (found[store] === undefined || dist < found[store])) {
+                found[store] = Number(dist.toFixed(2));
+                foundCoords[store] = [elLat, elLon];
               }
             }
           }
@@ -2314,10 +2173,8 @@
       const foundCoords = {};
       let reqCount = 0;
 
-      for (let i = 0; i < rules.length; i++) {
-        const { store, rule } = rules[i];
+      for (const { store, rule } of rules) {
         const queries = Array.isArray(rule.nominatim) && rule.nominatim.length ? rule.nominatim : [store];
-
         for (const qText of queries) {
           if (reqCount > 0) await new Promise(r => setTimeout(r, 1100));
           reqCount++;
@@ -2332,8 +2189,7 @@
           if (!Array.isArray(items)) continue;
 
           for (const item of items) {
-            const cat = item.category || item.class;
-            if (cat !== 'shop') continue;
+            if ((item.category || item.class) !== 'shop') continue;
             const elLat = Number(item.lat);
             const elLon = Number(item.lon);
             if (!isInGermany(elLat, elLon)) continue;
@@ -2344,11 +2200,9 @@
               shop: item.type || (item.extratags && item.extratags.shop) || '',
               name: item.name || String(item.display_name || '').split(',')[0].trim(),
             };
-            if (rule.match(tags)) {
-              if (found[store] === undefined || dist < found[store]) {
-                found[store] = Number(dist.toFixed(2));
-                foundCoords[store] = [elLat, elLon];
-              }
+            if (rule.match(tags) && (found[store] === undefined || dist < found[store])) {
+              found[store] = Number(dist.toFixed(2));
+              foundCoords[store] = [elLat, elLon];
             }
           }
 
@@ -2396,9 +2250,7 @@
             }
           } catch (err) {
             lastErr = err;
-            for (const entry of chunk) {
-              failedInStep.push(entry);
-            }
+            for (const entry of chunk) failedInStep.push(entry);
           }
         }
 
@@ -2407,18 +2259,11 @@
             typeof distances[r.store] !== 'number' &&
             !failedInStep.some(f => f.store === r.store)
           );
-          for (const entry of failedInStep) {
-            if (!pendingFallback.some(p => p.store === entry.store)) {
-              pendingFallback.push(entry);
-            }
-          }
         } else {
-          for (const entry of failedInStep) {
-            if (!pendingFallback.some(p => p.store === entry.store)) {
-              pendingFallback.push(entry);
-            }
-          }
           remaining = [];
+        }
+        for (const entry of failedInStep) {
+          if (!pendingFallback.some(p => p.store === entry.store)) pendingFallback.push(entry);
         }
       }
 
@@ -2441,9 +2286,7 @@
             const oMsg = lastErr && lastErr.message ? lastErr.message : 'Overpass-Fehler';
             throw new Error(`${oMsg} | Fallback: ${fbMsg}`);
           }
-          for (const { store } of pendingFallback) {
-            failedStores.push(store);
-          }
+          for (const { store } of pendingFallback) failedStores.push(store);
         }
       }
 
@@ -2459,8 +2302,7 @@
       if (minEntry[1] > MAX_PLAUSIBLE_DE_KM) {
         const [store, dist] = minEntry;
         const c = coords[store];
-        const storeCoordStr = c ? fmtCoord(c[0], c[1]) : '?';
-        return { store, dist, storeCoordStr };
+        return { store, dist, storeCoordStr: c ? fmtCoord(c[0], c[1]) : '?' };
       }
       return null;
     }
@@ -2469,7 +2311,6 @@
       const reqId = ++locationReqId;
       locMessage = '';
       locMessageIsError = false;
-      uncheckedStores = [];
 
       if (!locationState) {
         osmStatus = 'idle';
@@ -2521,8 +2362,7 @@
         if (cached) {
           const merged = { ...localFound, ...cached.distances };
           const mergedCoords = { ...localCoords, ...cached.coords };
-          const bad = detectImplausibleDistances(merged, mergedCoords);
-          if (!bad) {
+          if (!detectImplausibleDistances(merged, mergedCoords)) {
             osmDistances = merged;
             osmNearestCoords = mergedCoords;
             osmStatus = 'ready';
@@ -2558,14 +2398,13 @@
         }
         osmDistances = merged;
         osmNearestCoords = mergedCoords;
-        uncheckedStores = result.failedStores;
         if (result.completeForCache) {
           writeOsmCache(locationState.lat, locationState.lon, locationState.radiusKm, result.distances, result.coords);
         }
-        if (uncheckedStores.length) {
+        if (result.failedStores.length) {
           osmStatus = 'partial';
           const cacheHint = !filialenLoaded ? ' (filialen.json noch nicht vorhanden)' : '';
-          osmErrorMsg = `Nicht sicher prüfbar: ${uncheckedStores.join(', ')}${cacheHint} – bleiben vorerst sichtbar.`;
+          osmErrorMsg = `Nicht sicher prüfbar: ${result.failedStores.join(', ')}${cacheHint} – bleiben vorerst sichtbar.`;
         } else {
           osmStatus = 'ready';
           osmErrorMsg = '';
@@ -2573,7 +2412,6 @@
       } catch (e) {
         if (reqId !== locationReqId) return;
         const reason = e && e.message ? ` (${e.message})` : '';
-        uncheckedStores = missing.slice();
         if (hasLocal) {
           osmStatus = 'partial';
           osmErrorMsg = `Live-Prüfung fehlgeschlagen für ${missing.join(', ')}${reason} – bleiben vorerst sichtbar.`;
@@ -2699,11 +2537,8 @@
           if (!locationState) return;
           locationState.enabled = !locationState.enabled;
           saveLocation();
-          if (locationState.enabled && osmStatus !== 'ready' && osmStatus !== 'partial') {
-            runRadiusCheck();
-          } else {
-            render();
-          }
+          if (locationState.enabled && osmStatus !== 'ready' && osmStatus !== 'partial') runRadiusCheck();
+          else render();
         });
       }
 
@@ -2718,7 +2553,6 @@
           osmDistances = {};
           osmNearestCoords = {};
           distanceSourceLabel = '';
-          uncheckedStores = [];
           locMessage = '';
           locMessageIsError = false;
           document.getElementById('plz-input').value = '';
@@ -2753,9 +2587,7 @@
         return new Date(year, Number(mDe[2]) - 1, Number(mDe[1]));
       }
       const mIso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-      if (mIso) {
-        return new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
-      }
+      if (mIso) return new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
       return null;
     }
 
@@ -2796,9 +2628,6 @@
       const appPrice = toNum(d.app_price) ?? (d.app_only ? best : null);
       const regularPrice = toNum(d.regular_price);
       const priceNoApp = toNum(d.price_no_app) ?? (d.app_only ? regularPrice : (d.best_price_is_from ? null : best));
-      const singlePrice = toNum(d.single_price);
-      const uvp = toNum(d.uvp);
-      const pfand = toNum(d.pfand);
       return {
         ...d,
         tiers,
@@ -2810,11 +2639,9 @@
         app_discount_pct: toNum(d.app_discount_pct),
         no_app_discount_pct: toNum(d.no_app_discount_pct),
         price_no_app: priceNoApp,
-        single_price: singlePrice,
-        uvp,
-        pfand,
-        single_can_best_price: toNum(d.single_can_best_price) ?? (d.best_price_is_from ? null : (appPrice ?? priceNoApp)),
-        single_can_no_app_price: toNum(d.single_can_no_app_price) ?? priceNoApp,
+        single_price: toNum(d.single_price),
+        uvp: toNum(d.uvp),
+        pfand: toNum(d.pfand),
       };
     }
 
@@ -2840,9 +2667,7 @@
             return !end || end >= today;
           });
         render();
-        if (locationState && locationState.enabled) {
-          runRadiusCheck();
-        }
+        if (locationState && locationState.enabled) runRadiusCheck();
       } catch (e) {
         document.getElementById('list').innerHTML = '<div class="empty">Noch keine Angebote geladen.</div>';
       }
@@ -2928,15 +2753,9 @@
         }
 
         const specParts = [];
-        if (d.single_price !== null && hasTiers) {
-          specParts.push(`Einzelpreis: ${fmtEur(d.single_price)}`);
-        }
-        if (d.uvp !== null && d.uvp > d.best_price) {
-          specParts.push(`UVP: <span class="strike">${fmtEur(d.uvp)}</span>`);
-        }
-        if (d.pfand !== null) {
-          specParts.push(`zzgl. ${fmtEur(d.pfand)} Pfand`);
-        }
+        if (d.single_price !== null && hasTiers) specParts.push(`Einzelpreis: ${fmtEur(d.single_price)}`);
+        if (d.uvp !== null && d.uvp > d.best_price) specParts.push(`UVP: <span class="strike">${fmtEur(d.uvp)}</span>`);
+        if (d.pfand !== null) specParts.push(`zzgl. ${fmtEur(d.pfand)} Pfand`);
 
         let condText = '';
         if (d.best_price_min_qty > 1) {
@@ -3028,12 +2847,8 @@
       document.querySelectorAll('.store-logo-img').forEach(img => {
         const box = img.closest('.store-logo');
         if (!box) return;
-        const markOk = () => {
-          if (img.naturalWidth > 0) box.classList.add('has-img');
-        };
-        const markFail = () => {
-          box.classList.remove('has-img');
-        };
+        const markOk = () => { if (img.naturalWidth > 0) box.classList.add('has-img'); };
+        const markFail = () => { box.classList.remove('has-img'); };
         img.addEventListener('load', markOk);
         img.addEventListener('error', markFail);
         if (img.complete) {
@@ -3046,9 +2861,7 @@
         details.addEventListener('toggle', () => {
           if (!details.open) return;
           const img = details.querySelector('.detail-img');
-          if (img && !img.getAttribute('src') && img.dataset.src) {
-            img.src = img.dataset.src;
-          }
+          if (img && !img.getAttribute('src') && img.dataset.src) img.src = img.dataset.src;
         });
       });
 
@@ -3066,6 +2879,16 @@
         });
       });
     }
+
+    document.getElementById('lightbox').addEventListener('click', e => {
+      e.currentTarget.classList.remove('open');
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        document.getElementById('lightbox').classList.remove('open');
+      }
+    });
 
     document.getElementById('plz-form').addEventListener('submit', async e => {
       e.preventDefault();
@@ -3187,11 +3010,8 @@
       }
 
       activeWatchTimer = setTimeout(() => {
-        if (bestPos) {
-          finalizePosition(bestPos);
-        } else {
-          failLocation('Kein genauer Standort innerhalb der Wartezeit erhalten – bitte PLZ eingeben.');
-        }
+        if (bestPos) finalizePosition(bestPos);
+        else failLocation('Kein genauer Standort innerhalb der Wartezeit erhalten – bitte PLZ eingeben.');
       }, GPS_MAX_WAIT_MS);
 
       activeWatchId = navigator.geolocation.watchPosition(
@@ -3203,9 +3023,7 @@
           const prevBestAcc = bestPos && Number.isFinite(bestPos.coords.accuracy) && bestPos.coords.accuracy > 0
             ? bestPos.coords.accuracy
             : Infinity;
-          if (!bestPos || acc < prevBestAcc) {
-            bestPos = pos;
-          }
+          if (!bestPos || acc < prevBestAcc) bestPos = pos;
           if (acc <= GPS_TARGET_ACCURACY_M) {
             finalizePosition(bestPos);
           } else {
