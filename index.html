@@ -195,6 +195,7 @@
     }
 
     /* Metallisch-silberne Oberflächen für Zero Ultra */
+    html[data-theme="zero-ultra"] .install-banner,
     html[data-theme="zero-ultra"] .location-bar,
     html[data-theme="zero-ultra"] .theme-btn,
     html[data-theme="zero-ultra"] .theme-menu {
@@ -358,7 +359,8 @@
       .brand-logo { width: 20px; height: 24px; }
       .theme-btn { padding: 5px 9px 5px 7px; font-size: 0.78rem; gap: 6px; }
     }
-/* App-Installationsbanner */
+
+    /* App-Installationsbanner */
     .install-banner {
       background: var(--card);
       border: 1px solid var(--accent-border);
@@ -398,7 +400,8 @@
       line-height: 1.45;
     }
     .install-help[hidden] { display: none; }
-    .install-help strong { color: var(--text); }  
+    .install-help strong { color: var(--text); }
+
     /* Umkreissuche */
     .location-bar {
       background: var(--card);
@@ -524,6 +527,33 @@
       margin-bottom: 12px;
     }
     .card.top-deal { border-left-color: var(--accent); background: var(--card-top); }
+    .card.upcoming,
+    html[data-theme="zero-ultra"] .card.upcoming,
+    html[data-theme="zero-ultra"] .card.upcoming.top-deal {
+      border-style: dashed;
+      border-left-style: solid;
+      border-color: var(--tier-border);
+      border-left-color: var(--tier);
+      opacity: 0.94;
+    }
+    .deal-section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 18px 2px 10px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--surface-line);
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.45px;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .deal-section-head:first-child { margin-top: 0; }
+    .deal-section-head.is-upcoming { color: var(--tier); border-bottom-color: var(--tier-border); }
+    html[data-theme="zero-ultra"] .deal-section-head.is-upcoming { color: #084f66; }
+    html[data-theme="ultra-strawberry-dreams"] .deal-section-head.is-upcoming { color: #0a4f4a; }
+    .deal-section-count { font-size: 0.74rem; font-weight: 700; opacity: 0.85; }
     .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
     .store-block { min-width: 0; }
     .store-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
@@ -585,6 +615,11 @@
       text-transform: none;
       letter-spacing: 0;
       font-weight: 700;
+    }
+    .badge-upcoming {
+      background: var(--tier-bg);
+      color: var(--text);
+      border: 1px solid var(--tier);
     }
 
     .product { font-size: 0.84rem; color: var(--text-soft); line-height: 1.3; }
@@ -757,6 +792,8 @@
     }
     .card-meta a { color: var(--muted); text-decoration: underline; }
     .ending-soon { color: var(--warn); font-weight: 700; }
+    .starting-soon { color: var(--tier); font-weight: 700; }
+    html[data-theme="zero-ultra"] .starting-soon { color: #084f66; }
     .empty { text-align: center; color: var(--muted); padding: 40px 0; }
 
     #lightbox {
@@ -796,7 +833,8 @@
       <div class="theme-menu" id="theme-menu" role="listbox" aria-label="Monstersorte wählen" hidden></div>
     </div>
   </header>
-<section class="install-banner" id="install-banner" aria-label="App installieren" hidden>
+
+  <section class="install-banner" id="install-banner" aria-label="App installieren" hidden>
     <div class="install-row">
       <div class="install-text">
         <div class="install-title" id="install-title">Als App installieren</div>
@@ -809,6 +847,7 @@
     </div>
     <div class="install-help" id="install-help" hidden></div>
   </section>
+
   <section class="location-bar" aria-label="Umkreissuche">
     <form class="loc-row" id="plz-form" novalidate>
       <input type="text" id="plz-input" inputmode="numeric" maxlength="5" autocomplete="postal-code" placeholder="PLZ (z. B. 80331)" aria-label="Postleitzahl">
@@ -2672,10 +2711,42 @@
       return new Date(now.getFullYear(), now.getMonth(), now.getDate());
     }
 
+    function daysUntilStart(d) {
+      const start = parseDateDE(d.valid_from);
+      if (!start) return 0;
+      return Math.round((start - todayLocalMidnight()) / 86400000);
+    }
+
+    function isUpcomingDeal(d) {
+      return daysUntilStart(d) > 0;
+    }
+
+    function fmtDayMonth(dateObj) {
+      const dd = String(dateObj.getDate()).padStart(2, '0');
+      const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+      return `${dd}.${mm}.`;
+    }
+
+    function fmtWeekdayShort(dateObj) {
+      return ['So.', 'Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.'][dateObj.getDay()];
+    }
+
     function validityLabel(d) {
+      const today = todayLocalMidnight();
+      const start = parseDateDE(d.valid_from);
       const end = parseDateDE(d.valid_until);
-      if (!end) return '';
-      const diff = Math.round((end - todayLocalMidnight()) / 86400000);
+
+      if (start && start > today) {
+        const days = Math.round((start - today) / 86400000);
+        const rangeText = d.valid_until
+          ? `${escapeHtml(d.valid_from)} – ${escapeHtml(d.valid_until)}`
+          : `ab ${escapeHtml(d.valid_from)}`;
+        if (days === 1) return `Gültig: ${rangeText} · <span class="starting-soon">startet morgen</span>`;
+        return `Ab ${fmtWeekdayShort(start)} · ${rangeText} · <span class="starting-soon">startet in ${days} Tagen</span>`;
+      }
+
+      if (!end) return d.valid_from ? `Ab ${escapeHtml(d.valid_from)}` : '';
+      const diff = Math.round((end - today) / 86400000);
       const rangeText = d.valid_from ? `${escapeHtml(d.valid_from)} – ${escapeHtml(d.valid_until)}` : `bis ${escapeHtml(d.valid_until)}`;
       if (diff === 0) return `Gültig: ${rangeText} · <span class="ending-soon">nur noch heute</span>`;
       if (diff === 1) return `Gültig: ${rangeText} · <span class="ending-soon">noch bis morgen</span>`;
@@ -2774,7 +2845,12 @@
       );
       renderLocationStatus(locFiltered.length, allDeals.length, hiddenEntries);
 
-      const deals = [...locFiltered];
+      const activeDeals = [];
+      const upcomingDeals = [];
+      for (const d of locFiltered) {
+        if (isUpcomingDeal(d)) upcomingDeals.push(d);
+        else activeDeals.push(d);
+      }
 
       const bestNoApp = d => {
         const vals = [];
@@ -2785,7 +2861,7 @@
         return vals.length ? Math.min(...vals) : null;
       };
 
-      deals.sort((a, b) => {
+      const sortDeals = (a, b) => {
         if (sortMode === 'best_no_app') {
           const na = bestNoApp(a);
           const nb = bestNoApp(b);
@@ -2802,10 +2878,13 @@
           return a.best_price - b.best_price;
         }
         return a.best_price - b.best_price;
-      });
+      };
+
+      activeDeals.sort(sortDeals);
+      upcomingDeals.sort((a, b) => sortDeals(a, b) || daysUntilStart(a) - daysUntilStart(b));
 
       const list = document.getElementById('list');
-      if (!deals.length) {
+      if (!activeDeals.length && !upcomingDeals.length) {
         const msg = radiusActive && !locFiltered.length
           ? `Keine Angebote im ${locationState.radiusKm}-km-Umkreis um ${escapeHtml(locationState.label)} gefunden.`
           : 'Aktuell keine gültigen Angebote gefunden.';
@@ -2813,10 +2892,16 @@
         return;
       }
 
-      list.innerHTML = deals.map(d => {
+      const renderCard = (d, upcoming) => {
         const isTop = d.best_price <= 0.89;
         const hasTiers = d.tiers.length > 0;
         const badges = [];
+        if (upcoming) {
+          const startDate = parseDateDE(d.valid_from);
+          const startDays = daysUntilStart(d);
+          const upLabel = startDays === 1 ? 'AB MORGEN' : (startDate ? `AB ${fmtDayMonth(startDate)}` : 'DEMNÄCHST');
+          badges.push(`<span class="badge badge-upcoming">${escapeHtml(upLabel)}</span>`);
+        }
         if (isTop) badges.push('<span class="badge badge-top">TOP-DEAL</span>');
         if (hasTiers) badges.push('<span class="badge badge-tier">STAFFELPREIS</span>');
         if (d.app_only) {
@@ -2892,7 +2977,7 @@
         const showFromPrefix = d.best_price_min_qty > 1 || d.best_price_is_from;
 
         return `
-          <div class="card ${isTop ? 'top-deal' : ''}">
+          <div class="card ${isTop ? 'top-deal' : ''} ${upcoming ? 'upcoming' : ''}">
             <div class="card-top">
               <div class="store-block">
                 <div class="store-line">
@@ -2918,9 +3003,26 @@
             </div>
           </div>
         `;
-      }).join('');
+      };
 
-      document.querySelectorAll('.store-logo-img').forEach(img => {
+      const sections = [];
+      if (activeDeals.length) {
+        if (upcomingDeals.length) {
+          sections.push(`<div class="deal-section-head"><span>Aktuell gültig</span><span class="deal-section-count">${activeDeals.length}</span></div>`);
+        }
+        sections.push(activeDeals.map(d => renderCard(d, false)).join(''));
+      } else {
+        sections.push('<div class="empty" style="padding: 18px 0 6px;">Aktuell keine laufenden Angebote – unten findest du die kommenden Deals.</div>');
+      }
+
+      if (upcomingDeals.length) {
+        sections.push(`<div class="deal-section-head is-upcoming"><span>Kommende Angebote</span><span class="deal-section-count">${upcomingDeals.length}</span></div>`);
+        sections.push(upcomingDeals.map(d => renderCard(d, true)).join(''));
+      }
+
+      list.innerHTML = sections.join('');
+
+            document.querySelectorAll('.store-logo-img').forEach(img => {
         const box = img.closest('.store-logo');
         if (!box) return;
         const markOk = () => { if (img.naturalWidth > 0) box.classList.add('has-img'); };
@@ -3245,7 +3347,5 @@
     initInstallBanner();
     loadDeals();
   </script>
-  <script data-goatcounter="https://reducedfatigue.goatcounter.com/count"
-        async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
