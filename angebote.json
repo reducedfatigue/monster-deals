@@ -1,5 +1,5 @@
 {
-  "updated_at": "31.12.2026 07:23",
+  "updated_at": "31.12.2026 10:21",
   "deals": [
     {
       "store": "Netto Marken-Discount",
@@ -44,7 +44,7 @@
       "single_can_best_price": 1.59,
       "single_can_no_app_price": 1.59,
       "note": "auch ZERO ZUCKER; taurin- & koffeinhaltig",
-      "valid_from": "28.12.2026",
+      "valid_from": "30.12.2026",
       "valid_until": "02.01.2027",
       "image_url": "https://content-media.bonial.biz/563baf67-97ff-4bbc-a970-79f839d69a12/main.jpg",
       "card_image_url": "https://content-media.bonial.biz/563baf67-97ff-4bbc-a970-79f839d69a12/main.jpg",
@@ -176,6 +176,37 @@
       "is_flyer_with_prices": true,
       "vision_model": "gemini-4-hydrogen",
       "source": "MeinProspekt (Vision)",
+      "url": "https://www.meinprospekt.de/angebote/monster-energy"
+    },
+    {
+      "store": "Müller",
+      "product": "Monster Energy Drink 0,5 l",
+      "volume_l": 0.5,
+      "pfand": null,
+      "uvp": 1.59,
+      "single_price": null,
+      "price_no_app": null,
+      "app_only": false,
+      "app_name": null,
+      "app_price": null,
+      "app_discount_pct": null,
+      "no_app_discount_pct": null,
+      "tiers": [],
+      "best_price": 0.99,
+      "best_price_min_qty": 1,
+      "best_price_requires_app": false,
+      "best_price_is_from": true,
+      "single_can_best_price": null,
+      "single_can_no_app_price": null,
+      "note": null,
+      "valid_from": "04.01.2027",
+      "valid_until": "09.01.2027",
+      "image_url": "https://content-media.bonial.biz/5e159ea1-02e5-4dcd-b9f4-d62127d98079/main.jpg",
+      "card_image_url": null,
+      "is_monster_energy": null,
+      "is_flyer_with_prices": null,
+      "vision_model": null,
+      "source": "MeinProspekt (Detailbild)",
       "url": "https://www.meinprospekt.de/angebote/monster-energy"
     },
     {
