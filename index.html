@@ -240,11 +240,11 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       gap: 10px;
       margin-bottom: 14px;
     }
-    .header-title-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .header-title-group { display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
     h1 {
       display: inline-flex;
       align-items: center;
@@ -254,16 +254,18 @@
       color: var(--accent);
       letter-spacing: 0.4px;
       line-height: 1.15;
+      white-space: nowrap;
     }
     .brand-logo { width: 22px; height: 26px; flex-shrink: 0; }
     .updated { font-size: 0.76rem; color: var(--muted); white-space: nowrap; }
 
     /* Sorten-Design-Dropdown */
-    .theme-picker { position: relative; z-index: 200; flex-shrink: 0; }
+    .theme-picker { position: relative; z-index: 200; flex: 0 1 auto; min-width: 0; margin-left: auto; }
     .theme-btn {
-      display: inline-flex;
+      display: flex;
       align-items: center;
       gap: 7px;
+      max-width: 100%;
       padding: 6px 10px 6px 8px;
       border-radius: 10px;
       border: 1px solid var(--border);
@@ -279,6 +281,13 @@
     .theme-btn:focus-visible { outline: none; border-color: var(--accent); }
     .theme-btn:disabled { opacity: 0.6; cursor: default; }
     .theme-btn-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
+    #theme-btn-label {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .theme-chevron {
       width: 7px;
       height: 7px;
@@ -299,6 +308,7 @@
       top: calc(100% + 6px);
       right: 0;
       width: 256px;
+      max-width: calc(100vw - 28px);
       max-height: 62vh;
       overflow-y: auto;
       overscroll-behavior: contain;
@@ -3347,7 +3357,5 @@
     initInstallBanner();
     loadDeals();
   </script>
-  <script data-goatcounter="https://reducedfatigue.goatcounter.com/count"
-        async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
