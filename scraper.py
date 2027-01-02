@@ -218,11 +218,23 @@ SPECIFIC_OVERRIDES = {
 DATE_RANGE_RE = re.compile(
     r"(?:Mo\.?|Di\.?|Mi\.?|Do\.?|Fr\.?|Sa\.?|So\.?)?\s*"
     r"(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?"
-    r"\s*[-–—]\s*"
+    r"(?:\s*[-–—]\s*|\s+bis\s+)"
     r"(?:Mo\.?|Di\.?|Mi\.?|Do\.?|Fr\.?|Sa\.?|So\.?)?\s*"
     r"(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?",
     re.IGNORECASE,
 )
+
+SINGLE_START_DATE_RE = re.compile(
+    r"\bab\s+(?:Mo\.?|Di\.?|Mi\.?|Do\.?|Fr\.?|Sa\.?|So\.?)?\s*(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?",
+    re.IGNORECASE,
+)
+
+UPCOMING_HINT_RE = re.compile(
+    r"\b(?:n[äa]chste\s+woche|ab\s+n[äa]chster|vorschau|kommende[rn]?|bald\s+g[üu]ltig|demn[äa]chst)\b",
+    re.IGNORECASE,
+)
+
+MAX_DEAL_SPAN_DAYS = 90
 
 SINGLE_DATE_RE = re.compile(
     r"\bbis\s+(?:Mo\.?|Di\.?|Mi\.?|Do\.?|Fr\.?|Sa\.?|So\.?)?\s*(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?",
@@ -319,6 +331,7 @@ Schema (nutze echte ausgelesene Werte oder null; niemals Platzhalter erfinden):
   "no_app_discount_pct": null,
   "tiers": [],
   "note": null,
+  "valid_from": null,
   "valid_until": null
 }}
 
@@ -334,6 +347,7 @@ Regeln, wenn "is_monster_energy": true und "is_flyer_with_prices": true ist:
 - Der separate reguläre Angebotspreis ohne App (z.B. im Kreis daneben oder hinter "ohne App") gehört in "price_no_app" und "single_price" (mit zugehörigem Rabatt in "no_app_discount_pct"). "tiers" bleibt dann [].
 - Gibt es eine Preisstaffelung ("ab X Dosen je ..."), trage alle Staffeln in "tiers" ein und den sichtbaren Einzelpreis in "single_price" und "price_no_app".
 - Gibt es nur einen einzigen Angebotspreis ohne App-Hinweis und ohne Staffel, trage diesen in "price_no_app" und "single_price" ein.
+- "valid_from" und "valid_until": NUR ausfüllen, wenn der Gültigkeitszeitraum tatsächlich im Bild abgedruckt ist (Format "TT.MM.JJJJ", fehlendes Jahr passend ergänzen); sonst zwingend null.
 - Nicht sichtbare oder unlesbare Felder immer auf null setzen. Zahlen immer als JSON-Zahl mit Punkt ausgeben."""
 
 
@@ -351,6 +365,18 @@ def strip_query(url: str) -> str:
 def extract_bonial_folder_id(url: str):
     m = BONIAL_FOLDER_RE.search(url or "")
     return m.group(1).lower() if m else None
+
+
+def extract_non_generic_image_filename(url: str):
+    clean = strip_query(url or "")
+    m = re.search(r"content-media\.bonial\.biz/[^/]+/([^/]+)$", clean, flags=re.I)
+    if not m:
+        return None
+    fname = m.group(1).lower()
+    stem = re.sub(r"\.(?:jpe?g|png|webp)$", "", fname)
+    if stem in ("main", "thumb", "thumbnail", "preview", "offer", "image") or len(stem) < 12:
+        return None
+    return stem
 
 
 def bonial_sibling_main_urls(url: str) -> list:
@@ -620,6 +646,86 @@ def parse_date_range(text: str, today: date = None):
         return d_start.strftime("%d.%m.%Y"), d_end.strftime("%d.%m.%Y")
     except ValueError:
         return None, None
+
+
+def parse_single_start_date(text: str, today: date = None):
+    today = today or today_berlin()
+    m = SINGLE_START_DATE_RE.search(text or "")
+    if not m:
+        return None
+    d, mo, y_s = int(m.group(1)), int(m.group(2)), m.group(3)
+    if y_s:
+        y = int(y_s)
+        year = y + 2000 if y < 100 else y
+    else:
+        try:
+            cand = date(today.year, mo, d)
+            year = today.year + 1 if (today - cand).days > 180 else today.year
+        except ValueError:
+            return None
+    try:
+        return date(year, mo, d).strftime("%d.%m.%Y")
+    except ValueError:
+        return None
+
+
+def parse_any_date_to_berlin(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        if ts > 1e12:
+            ts /= 1000.0
+        if not (1e9 <= ts <= 2.5e9):
+            return None
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(BERLIN_TZ).date()
+        except Exception:
+            return None
+    s = str(value).strip()
+    if not s or s.lower() == "null":
+        return None
+    if re.fullmatch(r"\d{10,13}", s):
+        return parse_any_date_to_berlin(int(s))
+    d_de = parse_date_de(s)
+    if d_de is not None and 2024 <= d_de.year <= 2032:
+        return d_de
+    iso = re.sub(r"Z$", "+00:00", s)
+    iso = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", iso)
+    try:
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(BERLIN_TZ)
+        d_res = dt.date()
+        return d_res if 2024 <= d_res.year <= 2032 else None
+    except ValueError:
+        return None
+
+
+def normalize_date_str(value, today: date = None):
+    today = today or today_berlin()
+    d = parse_any_date_to_berlin(value)
+    if d is not None:
+        return d.strftime("%d.%m.%Y")
+    s = clean_str(value)
+    if not s:
+        return None
+    m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.?", s)
+    if m:
+        day, mo = int(m.group(1)), int(m.group(2))
+        try:
+            cand = date(today.year, mo, day)
+            year = today.year + 1 if (today - cand).days > 180 else today.year
+            return date(year, mo, day).strftime("%d.%m.%Y")
+        except ValueError:
+            return None
+    return None
+
+
+def is_sane_date_span(d_from: date, d_until: date) -> bool:
+    if d_from and d_until:
+        return d_from <= d_until and (d_until - d_from).days <= MAX_DEAL_SPAN_DAYS
+    return True
 
 
 def first_capture(pattern: re.Pattern, text: str):
@@ -899,6 +1005,158 @@ def extract_from_next_data(data, base_url: str, folder_id: str, store: str, othe
     return found_imgs, text_hints
 
 
+SKIP_DATE_KEY_RE = re.compile(r"(publish|creat|updat|modif|fetch|crawl|last_?seen|scrap|index)", re.I)
+
+OFFER_DATE_DICT_KEYS = (
+    ("validityDates", ("from", "to")),
+    ("validityDates", ("validFrom", "validUntil")),
+    ("validityDates", ("startDate", "endDate")),
+    ("validity", ("from", "to")),
+    ("validity", ("validFrom", "validUntil")),
+    ("validity", ("start", "end")),
+    ("validity", ("startDate", "endDate")),
+    ("offerValidity", ("from", "to")),
+    ("period", ("from", "to")),
+    ("period", ("start", "end")),
+)
+
+OFFER_DATE_PAIR_KEYS = (
+    ("validFrom", "validUntil"),
+    ("validFrom", "validTo"),
+    ("validityFrom", "validityTo"),
+    ("validity_from", "validity_to"),
+    ("valid_from", "valid_until"),
+    ("validFromDate", "validUntilDate"),
+    ("startDate", "endDate"),
+    ("dateFrom", "dateTo"),
+    ("startsAt", "endsAt"),
+)
+
+
+def extract_dates_from_dict(node: dict, depth: int = 0):
+    if not isinstance(node, dict) or depth > 2:
+        return None, None, None
+    key_map = {str(k).lower(): k for k in node.keys()}
+
+    # 1. Verschachtelte Gültigkeits-Objekte (z.B. validityDates: {from, to})
+    for container_key, (fk, tk) in OFFER_DATE_DICT_KEYS:
+        real_ck = key_map.get(container_key.lower())
+        if not real_ck:
+            continue
+        sub = node.get(real_ck)
+        if not isinstance(sub, dict):
+            continue
+        sub_map = {str(k).lower(): k for k in sub.keys()}
+        d_from = parse_any_date_to_berlin(sub.get(sub_map.get(fk.lower())))
+        d_until = parse_any_date_to_berlin(sub.get(sub_map.get(tk.lower())))
+        if (d_from or d_until) and is_sane_date_span(d_from, d_until):
+            return (
+                d_from.strftime("%d.%m.%Y") if d_from else None,
+                d_until.strftime("%d.%m.%Y") if d_until else None,
+                real_ck,
+            )
+
+    # 2. Direkte Von/Bis-Schlüssel auf diesem Knoten
+    for fk, tk in OFFER_DATE_PAIR_KEYS:
+        rk_f = key_map.get(fk.lower())
+        rk_t = key_map.get(tk.lower())
+        if not rk_f and not rk_t:
+            continue
+        if (rk_f and SKIP_DATE_KEY_RE.search(rk_f)) or (rk_t and SKIP_DATE_KEY_RE.search(rk_t)):
+            continue
+        d_from = parse_any_date_to_berlin(node.get(rk_f)) if rk_f else None
+        d_until = parse_any_date_to_berlin(node.get(rk_t)) if rk_t else None
+        if (d_from or d_until) and is_sane_date_span(d_from, d_until):
+            lbl = f"{rk_f or '-'}..{rk_t or '-'}"
+            return (
+                d_from.strftime("%d.%m.%Y") if d_from else None,
+                d_until.strftime("%d.%m.%Y") if d_until else None,
+                lbl,
+            )
+
+    # 3. Zugehöriges Unterobjekt (z.B. brochure / offer / deal) ohne fremde Felder
+    for nested_name in ("validity", "offer", "deal", "brochure", "leaflet"):
+        real_nk = key_map.get(nested_name)
+        if real_nk and isinstance(node.get(real_nk), dict):
+            nf, nu, nlbl = extract_dates_from_dict(node[real_nk], depth + 1)
+            if nu or nf:
+                return nf, nu, f"{real_nk}.{nlbl}"
+
+    return None, None, None
+
+
+def extract_offer_dates_from_next_data(data, folder_id: str, store: str, other_folder_ids: set):
+    if data is None or (not folder_id and (not store or store == "Unbekannter Markt")):
+        return None, None, None
+
+    candidates = []
+    stack = [(data, [])]
+    while stack:
+        node, parents = stack.pop()
+        if isinstance(node, list):
+            for item in node:
+                stack.append((item, parents))
+            continue
+        if not isinstance(node, dict):
+            continue
+
+        try:
+            blob = json.dumps(node, ensure_ascii=False)
+        except Exception:
+            continue
+
+        if len(blob) <= 18000:
+            blob_low = blob.lower()
+            found_folders = {m.lower() for m in BONIAL_FOLDER_RE.findall(blob)}
+            has_foreign = bool(other_folder_ids & found_folders)
+            if not has_foreign and len(found_folders) <= 2:
+                matches_offer = False
+                if folder_id:
+                    matches_offer = folder_id in blob_low
+                else:
+                    store_token = store.lower().split()[0]
+                    matches_offer = (
+                        len(store_token) >= 3
+                        and store_token in blob_low
+                        and "monster" in blob_low
+                        and "content-media.bonial.biz" in blob_low
+                    )
+                if matches_offer:
+                    vf, vu, lbl = extract_dates_from_dict(node)
+                    if vu or vf:
+                        # Nur gültige Einzelangebots-/Prospektknoten bevorzugen
+                        valid_bonus = 0 if (lbl and "valid" in lbl.lower()) else 1
+                        both_bonus = 0 if (vf and vu) else 1
+                        candidates.append((both_bonus, valid_bonus, len(blob), vf, vu, lbl))
+                    elif parents:
+                        # Direkt übergeordneten Knoten prüfen, sofern er keine fremden Ordner enthält
+                        p_node = parents[-1]
+                        if isinstance(p_node, dict):
+                            try:
+                                p_blob = json.dumps(p_node, ensure_ascii=False)
+                            except Exception:
+                                p_blob = ""
+                            if 0 < len(p_blob) <= 18000:
+                                p_folders = {m.lower() for m in BONIAL_FOLDER_RE.findall(p_blob)}
+                                if not (other_folder_ids & p_folders) and len(p_folders) <= 2:
+                                    pvf, pvu, plbl = extract_dates_from_dict(p_node)
+                                    if pvu or pvf:
+                                        valid_bonus = 0 if (plbl and "valid" in plbl.lower()) else 1
+                                        both_bonus = 0 if (pvf and pvu) else 1
+                                        candidates.append((both_bonus, valid_bonus, len(p_blob), pvf, pvu, f"parent.{plbl}"))
+
+        next_parents = parents[-1:] + [node]
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                stack.append((v, next_parents))
+
+    if not candidates:
+        return None, None, None
+    candidates.sort(key=lambda x: (x[0], x[1], x[2]))
+    _, _, _, vf, vu, lbl = candidates[0]
+    return vf, vu, lbl
+
+
 def inspect_offer_detail_page(offer_url: str, folder_id: str, store: str, other_folder_ids: set, other_img_bases: set):
     if not offer_url:
         return [], []
@@ -1122,7 +1380,7 @@ def finalize_deal(raw: dict) -> dict:
     if no_app_disc is None and price_no_app is not None:
         no_app_disc = calc_discount(ref_for_pct, price_no_app)
 
-    return {
+    result = {
         "store": raw["store"],
         "product": clean_str(raw.get("product")) or "Monster Energy 0,5 l",
         "volume_l": volume_l,
@@ -1153,6 +1411,10 @@ def finalize_deal(raw: dict) -> dict:
         "source": clean_str(raw.get("source")) or "Web",
         "url": clean_str(raw.get("url")),
     }
+    sha = clean_str(raw.get("image_sha256"))
+    if sha and re.fullmatch(r"[0-9a-f]{64}", sha):
+        result["image_sha256"] = sha
+    return result
 
 
 def extract_gemini_text(body: dict) -> str:
@@ -1209,24 +1471,54 @@ def collect_element_store_text(el, img_tag, base_url: str) -> tuple:
 
 
 def extract_meinprospekt_validity(soup: BeautifulSoup, base_url: str, today: date) -> dict:
-    validity = {}
+    """Liest Prospekt-Zeiträume je Händler aus dem HTML und bevorzugt AKTIV gültige
+    Zeiträume (v_from <= heute <= v_until) strikt vor kommenden Vorschau-Prospekten."""
+    best = {}
     for el in soup.select("a, article, li, div"):
         text = normalize_text(el.get_text(" ", strip=True))
-        if not (15 <= len(text) <= 280):
+        if not (12 <= len(text) <= 280):
             continue
         img = el.find("img")
         _, _, _, _, combined = collect_element_store_text(el, img, base_url)
         stores = matched_stores(combined)
         if len(stores) != 1:
             continue
-        v_from, v_until = parse_date_range(text, today=today)
-        if not v_until or is_expired(v_until, today):
-            continue
         store = stores[0]
-        existing = validity.get(store)
-        if existing is None or len(text) < existing[2]:
-            validity[store] = (v_from, v_until, len(text))
-    return {s: (v[0], v[1]) for s, v in validity.items()}
+
+        found_ranges = []
+        for m in DATE_RANGE_RE.finditer(text):
+            vf, vu = parse_date_range(m.group(0), today=today)
+            if vu and not is_expired(vu, today):
+                found_ranges.append((vf, vu))
+        if not found_ranges:
+            vu_single = parse_single_date(text, today=today)
+            if vu_single and not is_expired(vu_single, today):
+                found_ranges.append((None, vu_single))
+        if not found_ranges:
+            continue
+
+        prev_h = el.find_previous(["h2", "h3", "h4"])
+        prev_htxt = normalize_text(prev_h.get_text(" ", strip=True)) if prev_h else ""
+        has_upcoming_word = bool(UPCOMING_HINT_RE.search(text) or UPCOMING_HINT_RE.search(prev_htxt))
+
+        for vf, vu in found_ranges:
+            df = parse_date_de(vf)
+            du = parse_date_de(vu)
+            if not du or not is_sane_date_span(df, du):
+                continue
+            is_active = (du >= today) and (df is None or df <= today) and not (df is None and has_upcoming_word)
+            rank_key = (
+                0 if is_active else 1,            # 0 = aktuell gültig schlägt 1 = kommend!
+                0 if df is not None else 1,       # kompletter Zeitraum schlägt reines Enddatum
+                1 if has_upcoming_word else 0,    # kein "Vorschau/nächste Woche"-Hinweis bevorzugt
+                len(text),                        # engstes DOM-Element als Tie-Breaker
+            )
+            tag = "page-active" if is_active else "page-upcoming"
+            prev = best.get(store)
+            if prev is None or rank_key < prev[0]:
+                best[store] = (rank_key, vf, vu, tag)
+
+    return {s: (v[1], v[2], v[3]) for s, v in best.items()}
 
 
 def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict) -> list:
@@ -1278,7 +1570,18 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
 
                 if store and price_val and 0.39 <= price_val <= 1.79 and (store, img_url) not in seen:
                     seen.add((store, img_url))
-                    v_from, v_until = validity_map.get(store, (None, None))
+                    nv_from, nv_until, n_dlbl = extract_dates_from_dict(node)
+                    if nv_until or nv_from:
+                        v_from, v_until = nv_from, nv_until
+                        date_src = f"json-ld:{n_dlbl}"
+                        date_rank = 4
+                    else:
+                        v_entry = validity_map.get(store)
+                        if v_entry:
+                            v_from, v_until, date_src = v_entry[0], v_entry[1], v_entry[2]
+                            date_rank = 2 if date_src == "page-active" else 1
+                        else:
+                            v_from, v_until, date_src, date_rank = None, None, "none", 0
                     node_url = node.get("url")
                     offer_url = urljoin(base_url, node_url) if isinstance(node_url, str) and node_url else base_url
                     found.append({
@@ -1289,6 +1592,8 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
                         "price_is_from": True,
                         "valid_from": v_from,
                         "valid_until": v_until,
+                        "_date_source": date_src,
+                        "_date_rank": date_rank,
                         "image_url": img_url,
                         "url": offer_url,
                         "source": "MeinProspekt (JSON)",
@@ -1301,7 +1606,8 @@ def parse_json_ld_or_next(soup: BeautifulSoup, base_url: str, validity_map: dict
     return found
 
 
-def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map: dict, verbose: bool = False) -> list:
+def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map: dict, verbose: bool = False, listing_next_data=None, today: date = None) -> list:
+    today = today or today_berlin()
     heading = None
     for tag in soup.find_all(["h1", "h2", "h3", "h4", "p", "div"]):
         txt = normalize_text(tag.get_text(" ", strip=True))
@@ -1381,8 +1687,11 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         if key not in best_per_img or (known and not best_per_img[key][1]) or (known == best_per_img[key][1] and tlen < best_per_img[key][2]):
             best_per_img[key] = (store_name, known, tlen, el, text, href, img_url)
 
+    folder_by_img = {k: extract_bonial_folder_id(v[6]) for k, v in best_per_img.items()}
+    store_by_img = {k: v[0] for k, v in best_per_img.items()}
+
     cards = []
-    for _, (store_name, known, _, el, text, href, img_url) in best_per_img.items():
+    for key, (store_name, known, _, el, text, href, img_url) in best_per_img.items():
         no_liter = strip_liter_prices(text)
 
         from_m = FROM_PRICE_RE.search(no_liter)
@@ -1406,11 +1715,50 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
         elif "energy drink" in text.lower():
             prod = "Monster Energy Drink 0,5 l"
 
-        v_from, v_until = validity_map.get(store_name, (None, None))
-        if not v_until:
-            v_from_t, v_until_t = parse_date_range(text)
-            if v_until_t:
-                v_from, v_until = v_from_t, v_until_t
+        own_folder = folder_by_img.get(key)
+        other_store_folders = {
+            fid for ok, fid in folder_by_img.items()
+            if fid and fid != own_folder and store_by_img.get(ok) != store_name
+        }
+
+        v_from, v_until, date_src, date_rank = None, None, "none", 0
+
+        # 1. Exakte Angebotsdaten aus __NEXT_DATA__ (höchste Priorität)
+        if listing_next_data is not None:
+            j_from, j_until, j_lbl = extract_offer_dates_from_next_data(
+                listing_next_data, own_folder, store_name, other_store_folders
+            )
+            if j_until or j_from:
+                v_from, v_until = j_from, j_until
+                date_src = f"json-offer:{j_lbl}"
+                date_rank = 4
+
+        # 2. Datum direkt im Kartentext
+        if date_rank < 3:
+            c_from, c_until = parse_date_range(text, today=today)
+            if c_until:
+                v_from, v_until, date_src, date_rank = c_from, c_until, "card-text", 3
+            else:
+                c_end = parse_single_date(text, today=today)
+                c_start = parse_single_start_date(text, today=today)
+                if c_end:
+                    v_from, v_until, date_src, date_rank = c_start, c_end, "card-text", 3
+                elif c_start:
+                    v_from, v_until, date_src, date_rank = c_start, None, "card-text", 3
+
+        # 3. Seitenweiter Prospekt-Fallback (bevorzugt aktiv gültige Zeiträume!)
+        if date_rank == 0:
+            v_entry = validity_map.get(store_name)
+            if v_entry:
+                v_from, v_until, date_src = v_entry[0], v_entry[1], v_entry[2]
+                date_rank = 2 if date_src == "page-active" else 1
+        elif not v_until:
+            v_entry = validity_map.get(store_name)
+            if v_entry and v_entry[1]:
+                df_cur = parse_date_de(v_from)
+                du_fb = parse_date_de(v_entry[1])
+                if not df_cur or (du_fb and is_sane_date_span(df_cur, du_fb)):
+                    v_until = v_entry[1]
 
         cards.append({
             "store": store_name,
@@ -1422,6 +1770,8 @@ def extract_meinprospekt_cards(soup: BeautifulSoup, base_url: str, validity_map:
             "price_is_from": True,
             "valid_from": v_from,
             "valid_until": v_until,
+            "_date_source": date_src,
+            "_date_rank": date_rank,
             "image_url": img_url,
             "url": link_url,
             "source": "MeinProspekt (Detailbild)",
@@ -1486,14 +1836,22 @@ def collect_cards_across_germany(today: date) -> tuple:
         watch_hits_total.update(hub_hits)
 
         hub_validity = extract_meinprospekt_validity(soup, final_url, today)
-        hub_cards = extract_meinprospekt_cards(soup, final_url, hub_validity, verbose=(idx == 0))
+        if idx == 0 and hub_validity:
+            v_summary = ", ".join(f"{s}={vf or '?'}–{vu} [{src_t}]" for s, (vf, vu, src_t) in sorted(hub_validity.items()))
+            print(f"  Prospekt-Zeiträume ({plz}): {v_summary}")
+        hub_cards = extract_meinprospekt_cards(soup, final_url, hub_validity, verbose=(idx == 0), listing_next_data=hub_next, today=today)
         if not hub_cards:
             hub_cards = parse_json_ld_or_next(soup, final_url, hub_validity)
 
         new_count = 0
         for card in hub_cards:
             fid = extract_bonial_folder_id(card.get("image_url"))
-            dedup_key = fid or strip_query(card.get("image_url") or "") or f"{card['store']}::{card.get('teaser_price')}::{card.get('url')}"
+            non_gen_fn = extract_non_generic_image_filename(card.get("image_url"))
+            if non_gen_fn and card.get("store") != "Unbekannter Markt":
+                # Identisches regionales Bild (z.B. d4741243...jpg über mehrere Scottie-/Penny-Ordner) sofort zusammenlegen
+                dedup_key = f"{card['store']}::{non_gen_fn}::{card.get('teaser_price')}::{card.get('valid_from') or ''}::{card.get('valid_until') or ''}"
+            else:
+                dedup_key = fid or strip_query(card.get("image_url") or "") or f"{card['store']}::{card.get('teaser_price')}::{card.get('url')}"
             if dedup_key not in unique_cards:
                 card["found_in_hubs"] = [plz]
                 card["_dedup_key"] = dedup_key
@@ -1507,9 +1865,16 @@ def collect_cards_across_germany(today: date) -> tuple:
                 if not existing.get("store_known") and card.get("store_known"):
                     existing["store"] = card["store"]
                     existing["store_known"] = True
-                if not existing.get("valid_until") and card.get("valid_until"):
+                if card.get("_date_rank", 0) > existing.get("_date_rank", 0):
                     existing["valid_from"] = card.get("valid_from")
                     existing["valid_until"] = card.get("valid_until")
+                    existing["_date_source"] = card.get("_date_source")
+                    existing["_date_rank"] = card.get("_date_rank", 0)
+                elif not existing.get("valid_until") and card.get("valid_until"):
+                    existing["valid_from"] = card.get("valid_from")
+                    existing["valid_until"] = card.get("valid_until")
+                    existing["_date_source"] = card.get("_date_source")
+                    existing["_date_rank"] = card.get("_date_rank", 0)
                 ex_main = bool(re.search(r"/main\.(?:jpg|jpeg|png|webp)(?:\?|$)", strip_query(existing.get("image_url") or "").lower()))
                 new_main = bool(re.search(r"/main\.(?:jpg|jpeg|png|webp)(?:\?|$)", strip_query(card.get("image_url") or "").lower()))
                 if new_main and not ex_main:
@@ -1563,7 +1928,11 @@ def analyze_single_image_with_gemini(
     exhausted_models: set,
     model_failures: dict,
     vision_deadline: float,
+    date_source: str = "none",
+    date_rank: int = 0,
+    today: date = None,
 ):
+    today = today or today_berlin()
     api_key, primary_model = get_vision_config()
     if not api_key or not primary_model:
         return "error", None
@@ -1657,8 +2026,30 @@ def analyze_single_image_with_gemini(
                     return "packshot", None
 
                 item["store"] = resolve_vision_store(store_hint, item)
-                item["valid_from"] = valid_from
-                item["valid_until"] = valid_until or clean_str(item.get("valid_until"))
+                vis_from = normalize_date_str(item.get("valid_from"), today=today)
+                vis_until = normalize_date_str(item.get("valid_until"), today=today)
+                df_vis = parse_date_de(vis_from)
+                du_vis = parse_date_de(vis_until)
+                if not is_sane_date_span(df_vis, du_vis) or (du_vis and du_vis < today):
+                    vis_from, vis_until = None, None
+                if (vis_from or vis_until) and date_rank < 3:
+                    eff_from = vis_from or valid_from
+                    eff_until = vis_until or valid_until
+                    if is_sane_date_span(parse_date_de(eff_from), parse_date_de(eff_until)):
+                        item["valid_from"] = eff_from
+                        item["valid_until"] = eff_until
+                        item["_date_source"] = "vision-printed"
+                        item["_date_rank"] = 4
+                    else:
+                        item["valid_from"] = valid_from
+                        item["valid_until"] = valid_until
+                        item["_date_source"] = date_source
+                        item["_date_rank"] = date_rank
+                else:
+                    item["valid_from"] = valid_from or vis_from
+                    item["valid_until"] = valid_until or vis_until
+                    item["_date_source"] = date_source
+                    item["_date_rank"] = date_rank
                 item["image_url"] = chosen_url
                 item["is_monster_energy"] = True
                 item["is_flyer_with_prices"] = True
@@ -1706,6 +2097,20 @@ def analyze_single_image_with_gemini(
     return "error", None
 
 
+def apply_cached_vision_dates(cached_copy: dict, card: dict):
+    """Übernimmt bei Cache-Treffern die neuen/präziseren Datumsangaben der Karte,
+    ohne dass alte fehlerhafte Cache-Daten eine korrigierte Angabe überschreiben."""
+    card_until = card.get("valid_until")
+    card_from = card.get("valid_from")
+    if card_until:
+        cached_copy["valid_from"] = card_from
+        cached_copy["valid_until"] = card_until
+        cached_copy["_date_source"] = card.get("_date_source", "card")
+        cached_copy["_date_rank"] = card.get("_date_rank", 1)
+    elif card_from and not cached_copy.get("valid_from"):
+        cached_copy["valid_from"] = card_from
+
+
 def analyze_store_candidates(
     card: dict,
     listing_next_data,
@@ -1714,8 +2119,14 @@ def analyze_store_candidates(
     exhausted_models: set,
     model_failures: dict,
     vision_deadline: float,
+    digest_cache: dict = None,
+    failed_digests: set = None,
+    today: date = None,
 ):
     store = card["store"]
+    today = today or today_berlin()
+    digest_cache = digest_cache if digest_cache is not None else {}
+    failed_digests = failed_digests if failed_digests is not None else set()
     card_img_base = strip_query(card.get("image_url") or "")
     candidates = build_image_candidates(card, listing_next_data, other_folder_ids, other_img_bases)
     seen_hashes = set()
@@ -1748,6 +2159,22 @@ def analyze_store_candidates(
             best_fallback_url = chosen_url
             best_fallback_set = True
 
+        # Identische Bilddatei desselben Händlers (anderer regionaler Bonial-Ordner) sofort wiederverwenden
+        d_cached = digest_cache.get((store, digest))
+        if d_cached is not None:
+            reused = dict(d_cached)
+            reused["image_url"] = chosen_url
+            reused["image_sha256"] = digest
+            if card_img_base:
+                reused["card_image_url"] = card_img_base
+            apply_cached_vision_dates(reused, card)
+            print(f"      (Identische Bilddaten via SHA-256-Cache wiederverwendet: {store} – kein API-Aufruf nötig.)")
+            return "ok", reused, chosen_url
+
+        if (store, digest) in failed_digests:
+            print(f"      (Identische Bilddaten sind in diesem Lauf bereits fehlgeschlagen – überspringe API-Wiederholung.)")
+            return "error", None, best_fallback_url
+
         vision_calls += 1
         status, item = analyze_single_image_with_gemini(
             raw_bytes,
@@ -1759,15 +2186,23 @@ def analyze_store_candidates(
             exhausted_models,
             model_failures,
             vision_deadline,
+            date_source=card.get("_date_source", "none"),
+            date_rank=card.get("_date_rank", 0),
+            today=today,
         )
         if status == "ok" and item:
+            item["image_sha256"] = digest
             if card_img_base:
                 item["card_image_url"] = card_img_base
+            digest_cache[(item["store"], digest)] = item
+            digest_cache[(store, digest)] = item
             return "ok", item, chosen_url
         if status == "not_monster":
             saw_not_monster = True
             continue
         if status in ("error", "fatal", "budget"):
+            if status == "error":
+                failed_digests.add((store, digest))
             if status == "budget":
                 print(f"::warning::Vision-Zeitbudget für {store} erreicht – bestes eigenes Bild wird hinterlegt.")
             else:
@@ -1781,7 +2216,17 @@ def analyze_store_candidates(
     return "no_flyer", None, best_fallback_url
 
 
-def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
+def price_matches_cached(teaser_price, cached: dict) -> bool:
+    if teaser_price is None:
+        return False
+    for k in ("best_price", "single_price", "app_price", "price_no_app"):
+        val = safe_float(cached.get(k))
+        if val is not None and abs(val - teaser_price) <= 0.02:
+            return True
+    return False
+
+
+def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict, digest_cache: dict = None):
     api_key, primary_model = get_vision_config()
     key_status = f"gesetzt ({len(api_key)} Zeichen)" if api_key else "FEHLT"
     fallback_info = ", ".join(FALLBACK_MODELS)
@@ -1792,44 +2237,71 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
 
         card_folders = {idx: extract_bonial_folder_id(c.get("image_url")) for idx, c in enumerate(cards)}
         card_img_bases = {idx: strip_query(c.get("image_url")) for idx, c in enumerate(cards) if c.get("image_url")}
-        used_img_bases = set()
+        used_img_bases_by_store = {}
 
         has_vision = bool(api_key and primary_model)
         exhausted_models = set()
         model_failures = {}
+        failed_digests = set()
+        run_digest_cache = dict(digest_cache or {})
         vision_deadline = time.monotonic() + VISION_TOTAL_BUDGET_SEC
         results = []
 
         for idx, card in enumerate(cards):
             img_url = card.get("image_url")
             store = card["store"]
+            v_from = card.get("valid_from")
             v_until = card.get("valid_until")
+            d_src = card.get("_date_source", "none")
             own_folder = card_folders.get(idx)
-            other_folder_ids = {fid for i, fid in card_folders.items() if i != idx and fid and fid != own_folder}
-            other_img_bases = {b for i, b in card_img_bases.items() if i != idx and b} | set(used_img_bases)
+
+            # Nur Ordner und Bilder ANDERER Märkte sperren – regionale Kopien desselben Markts dürfen den Cache nutzen!
+            other_folder_ids = {
+                fid for i, fid in card_folders.items()
+                if i != idx and fid and fid != own_folder and cards[i]["store"] != store
+            }
+            used_by_others = set()
+            for st_used, bases in used_img_bases_by_store.items():
+                if st_used != store:
+                    used_by_others |= bases
+            other_img_bases = {
+                b for i, b in card_img_bases.items()
+                if i != idx and b and cards[i]["store"] != store
+            } | used_by_others
+
             hubs = card.get("found_in_hubs") or []
             hubs_str = f"{len(hubs)}/{len(DE_PLZ_HUBS)}" + (f" {hubs}" if len(hubs) <= 4 else "")
+            date_lbl = f"{v_from or '?'}–{v_until or '?'} [{d_src}]"
 
-            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | bis {v_until} | Regionen={hubs_str} | Ordner={own_folder or '-'} | Karten-Bild={img_url}")
+            print(f" -> Karte: {store} | ab {card.get('teaser_price')} € | {date_lbl} | Regionen={hubs_str} | Ordner={own_folder or '-'} | Karten-Bild={img_url}")
 
             ckey = strip_query(img_url)
             cached = vision_cache.get(ckey) if ckey else None
+            if cached is not None and store not in ("Netto", "Unbekannter Markt") and cached.get("store") != store:
+                cached = None
+
             if cached is None and v_until and store not in ("Netto", "Unbekannter Markt"):
-                cached = vision_by_store.get((store, v_until))
+                cand_cached = vision_by_store.get((store, v_from or "", v_until))
+                if cand_cached is None and not v_from:
+                    cand_cached = vision_by_store.get((store, v_until))
+                if cand_cached is not None and price_matches_cached(card.get("teaser_price"), cand_cached):
+                    cached = cand_cached
+
             if cached is not None and is_foreign_image(cached.get("image_url"), other_folder_ids, other_img_bases):
                 print("    (Cache-Eintrag verworfen – Bild gehört zu anderem Markt!)")
                 cached = None
 
             if cached is not None:
                 cached_copy = dict(cached)
-                cached_copy["valid_from"] = card.get("valid_from") or cached_copy.get("valid_from")
-                cached_copy["valid_until"] = v_until or cached_copy.get("valid_until")
+                apply_cached_vision_dates(cached_copy, card)
                 cached_copy["url"] = card.get("url") or MEINPROSPEKT_URL
                 if ckey and not cached_copy.get("card_image_url"):
                     cached_copy["card_image_url"] = ckey
                 cached_copy["_priority"] = 4
                 if cached_copy.get("image_url"):
-                    used_img_bases.add(strip_query(cached_copy["image_url"]))
+                    used_img_bases_by_store.setdefault(cached_copy["store"], set()).add(strip_query(cached_copy["image_url"]))
+                if cached_copy.get("valid_until") and cached_copy.get("store") not in ("Netto", "Unbekannter Markt"):
+                    vision_by_store[(cached_copy["store"], cached_copy.get("valid_from") or "", cached_copy["valid_until"])] = cached_copy
                 print(f"    (Geprüftes Prospekt-Vision-Ergebnis aus Cache wiederverwendet: {cached_copy['store']})")
                 results.append(cached_copy)
                 continue
@@ -1849,12 +2321,18 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                         exhausted_models,
                         model_failures,
                         vision_deadline,
+                        digest_cache=run_digest_cache,
+                        failed_digests=failed_digests,
+                        today=today,
                     )
                     if v_status == "ok" and vision_item:
                         vision_item["url"] = card.get("url") or MEINPROSPEKT_URL
                         vision_item["_priority"] = 4
                         if vision_item.get("image_url"):
-                            used_img_bases.add(strip_query(vision_item["image_url"]))
+                            used_img_bases_by_store.setdefault(vision_item["store"], set()).add(strip_query(vision_item["image_url"]))
+                        # In-run regional cache sofort füllen, damit nachfolgende Ordner derselben Kette keine Extra-Aufrufe brauchen
+                        if vision_item.get("valid_until") and vision_item["store"] not in ("Netto", "Unbekannter Markt"):
+                            vision_by_store[(vision_item["store"], vision_item.get("valid_from") or "", vision_item["valid_until"])] = vision_item
                         results.append(vision_item)
                         continue
                     if v_status == "not_monster":
@@ -1864,7 +2342,7 @@ def scrape_meinprospekt(today: date, vision_cache: dict, vision_by_store: dict):
                         card["image_url"] = fallback_img
 
             if card.get("image_url"):
-                used_img_bases.add(strip_query(card["image_url"]))
+                used_img_bases_by_store.setdefault(store, set()).add(strip_query(card["image_url"]))
             card["_priority"] = 2
             results.append(card)
 
@@ -2040,38 +2518,44 @@ def scrape_fallback_urls(today: date, skip_stores: set) -> list:
 def load_active_cached(today: date):
     vision_cache = {}
     vision_by_store = {}
+    digest_cache = {}
     screenshot_cache = {}
+    previous_active_deals = []
     if not os.path.exists("angebote.json"):
-        return vision_cache, vision_by_store, screenshot_cache
+        return vision_cache, vision_by_store, digest_cache, screenshot_cache, previous_active_deals
     try:
         with open("angebote.json", "r", encoding="utf-8") as f:
             old = json.load(f)
         deals = old.get("deals", [])
 
-        img_counts = {}
+        # Nur Bild-URLs markieren, die bei 2+ VERSCHIEDENEN Märkten vorkommen
+        stores_per_img = {}
         for d in deals:
-            seen_bases = {
-                strip_query(d.get("image_url") or ""),
-                strip_query(d.get("card_image_url") or ""),
-            }
-            seen_bases.discard("")
-            for b in seen_bases:
-                img_counts[b] = img_counts.get(b, 0) + 1
-        tainted_imgs = {b for b, cnt in img_counts.items() if cnt > 1}
+            st = d.get("store") or ""
+            for u in (d.get("image_url"), d.get("card_image_url")):
+                b = strip_query(u or "")
+                if b:
+                    stores_per_img.setdefault(b, set()).add(st)
+        tainted_imgs = {b for b, sts in stores_per_img.items() if len(sts) > 1}
         if tainted_imgs:
-            print(f"Cache-Bereinigung: {len(tainted_imgs)} doppelt zugeordnete Bild-URL(s) verworfen.")
+            print(f"Cache-Bereinigung: {len(tainted_imgs)} marktübergreifend doppelt zugeordnete Bild-URL(s) verworfen.")
 
         for d in deals:
             v_until = d.get("valid_until")
+            v_from = d.get("valid_from") or ""
             if not v_until or is_expired(v_until, today):
                 continue
             if d.get("is_monster_energy") is False:
                 continue
+
+            previous_active_deals.append(d)
+
             src = d.get("source") or ""
             vm = (d.get("vision_model") or "").lower()
             img_url = d.get("image_url") or ""
             img_base = strip_query(img_url)
             card_img_base = strip_query(d.get("card_image_url") or "")
+            sha = clean_str(d.get("image_sha256"))
             if img_base and img_base in tainted_imgs:
                 continue
             has_rich_data = bool(d.get("tiers")) or d.get("app_price") is not None or d.get("price_no_app") is not None
@@ -2085,30 +2569,96 @@ def load_active_cached(today: date):
                 vision_cache[img_base] = d
                 if card_img_base and card_img_base not in tainted_imgs:
                     vision_cache[card_img_base] = d
+                if sha and re.fullmatch(r"[0-9a-f]{64}", sha) and d.get("store") not in ("Netto", "Unbekannter Markt"):
+                    digest_cache[(d["store"], sha)] = d
                 if d.get("store") not in ("Netto", "Unbekannter Markt"):
-                    vision_by_store[(d["store"], v_until)] = d
+                    vision_by_store[(d["store"], v_from, v_until)] = d
+                    vision_by_store.setdefault((d["store"], v_until), d)
             elif "Prospekt (Screenshot)" in src:
-                screenshot_cache[(d["store"], v_until)] = d
+                screenshot_cache[(d["store"], v_from, v_until)] = d
     except Exception as e:
         print(f"Cache konnte nicht gelesen werden: {e}")
-    return vision_cache, vision_by_store, screenshot_cache
+    return vision_cache, vision_by_store, digest_cache, screenshot_cache, previous_active_deals
 
 
-def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
-    by_store = {}
+def _deal_media_keys(d: dict) -> set:
+    store = d.get("store") or ""
+    keys = set()
+    for u in (d.get("image_url"), d.get("card_image_url")):
+        b = strip_query(u or "")
+        if b:
+            keys.add((store, "url", b))
+    sha = clean_str(d.get("image_sha256"))
+    if sha:
+        keys.add((store, "sha", sha))
+    return keys
+
+
+def merge_all(raw_items: list, screenshot_cache: dict, today: date, previous_active_deals: list = None) -> list:
+    # Laufende und kommende Angebote je Markt + Zeitraum getrennt behalten!
+    by_key = {}
+    new_media_keys = set()
+    new_store_until = set()
+
     for item in raw_items:
         if is_expired(item.get("valid_until"), today):
             continue
-        key = item["store"]
-        if key == "Unbekannter Markt":
+        store_key = item["store"]
+        if store_key == "Unbekannter Markt":
             uk = extract_bonial_folder_id(item.get("image_url")) or strip_query(item.get("image_url") or "")
-            key = f"{key}::{uk}"
-        by_store.setdefault(key, []).append(item)
+            store_key = f"{store_key}::{uk}"
+        vf = clean_str(item.get("valid_from")) or ""
+        vu = clean_str(item.get("valid_until")) or ""
+        group_key = (store_key, vf, vu)
+        by_key.setdefault(group_key, []).append(item)
+        new_media_keys |= _deal_media_keys(item)
+        if vu:
+            new_store_until.add((item["store"], vu))
 
-    for (store, v_until), s_deal in screenshot_cache.items():
+    # Einträge ohne valid_from demselben (store, valid_until)-Deal zuordnen, falls eindeutig
+    for gkey in list(by_key.keys()):
+        st, vf, vu = gkey
+        if vf or not vu or gkey not in by_key:
+            continue
+        matches = [k for k in by_key if k[0] == st and k[2] == vu and k[1]]
+        if len(matches) == 1:
+            by_key[matches[0]].extend(by_key.pop(gkey))
+
+    # Noch gültige Deals aus der vorherigen angebote.json beibehalten,
+    # wenn sie im neuen Lauf (z.B. am Samstagmorgen) bereits vom Montagsprospekt verdrängt wurden –
+    # ABER nicht wiederbeleben, wenn dasselbe Bild/Hash im neuen Lauf mit korrigiertem Datum steckt!
+    for prev in (previous_active_deals or []):
+        p_vu = clean_str(prev.get("valid_until")) or ""
+        p_vf = clean_str(prev.get("valid_from")) or ""
+        if not p_vu or is_expired(p_vu, today):
+            continue
+        p_store = prev.get("store") or ""
+        if not p_store:
+            continue
+        if _deal_media_keys(prev) & new_media_keys:
+            continue
+        p_key = (p_store, p_vf, p_vu)
+        if p_key in by_key:
+            continue
+        if not p_vf and (p_store, p_vu) in new_store_until:
+            continue
+        prev_copy = dict(prev)
+        prev_src = prev_copy.get("source") or ""
+        if prev_src == "MeinProspekt (Vision)":
+            prev_copy["_priority"] = 4
+        elif "Prospekt (Screenshot)" in prev_src:
+            prev_copy["_priority"] = 3
+        elif prev_src == "MeinProspekt (Detailbild)":
+            prev_copy["_priority"] = 2
+        else:
+            prev_copy["_priority"] = 1
+        by_key.setdefault(p_key, []).append(prev_copy)
+
+    for (store, v_from, v_until), s_deal in screenshot_cache.items():
         if is_expired(v_until, today):
             continue
-        existing = by_store.get(store, [])
+        s_key = (store, v_from or "", v_until or "")
+        existing = by_key.get(s_key, [])
         if any(i.get("_priority", 1) >= 4 for i in existing):
             continue
         s_copy = dict(s_deal)
@@ -2117,13 +2667,14 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
         if mp_match:
             s_copy["image_url"] = mp_match["image_url"]
             s_copy["url"] = mp_match.get("url") or s_copy.get("url")
-        by_store.setdefault(store, []).append(s_copy)
+        by_key.setdefault(s_key, []).append(s_copy)
 
     final = []
-    for _, items in by_store.items():
+    for _, items in by_key.items():
         items.sort(
             key=lambda x: (
                 x.get("_priority", 1),
+                x.get("_date_rank", 0),
                 len(x.get("tiers") or []),
                 1 if x.get("app_price") is not None else 0,
                 1 if x.get("image_url") else 0,
@@ -2139,7 +2690,12 @@ def merge_all(raw_items: list, screenshot_cache: dict, today: date) -> list:
         if fin:
             final.append(fin)
 
-    final.sort(key=lambda d: (d["best_price"], 1 if d["best_price_requires_app"] else 0, d["best_price_min_qty"]))
+    def sort_key(d):
+        df = parse_date_de(d.get("valid_from"))
+        is_upcoming = 1 if (df is not None and df > today) else 0
+        return (is_upcoming, d["best_price"], 1 if d["best_price_requires_app"] else 0, d["best_price_min_qty"])
+
+    final.sort(key=sort_key)
     return final
 
 
@@ -2206,28 +2762,159 @@ def run_self_test():
 
     assert not all_models_unavailable("gemini-helium", set(), {"gemini-helium": 1, "gemini-3.8-flash": 1, "gemini-4-hydrogen": 1})
     assert all_models_unavailable("gemini-helium", {"gemini-4-hydrogen"}, {"gemini-helium": 2, "gemini-3.8-flash": 2})
-    print("Alle Cookie-, Filter- & Ausfall-Tests OK!")
+    # Neue Tests: Zeitraum-Erkennung, __NEXT_DATA__, bis-Format, Merge aktiv+kommend, UUID-Dedup
+    t_sat = date(2027, 1, 2)
+    assert parse_date_range("28.12. bis 02.01.2027", today=t_sat) == ("28.12.2026", "02.01.2027")
+    assert parse_date_range("Mo. 04.01. - Sa. 09.01.", today=t_sat) == ("04.01.2027", "09.01.2027")
+    assert parse_single_start_date("ab Mo. 04.01.", today=t_sat) == "04.01.2027"
+    assert parse_single_start_date("ab 0,77 €", today=t_sat) is None
+    assert parse_any_date_to_berlin("2026-12-27T23:00:00.000Z") == date(2026, 12, 28)
+    assert parse_any_date_to_berlin("2027-01-02T22:59:59.999Z") == date(2027, 1, 2)
+    assert parse_any_date_to_berlin("2026-12-28T00:00:00+0100") == date(2026, 12, 28)
+    assert parse_any_date_to_berlin(1766876400000) == date(2025, 12, 28)
+
+    # extract_meinprospekt_validity: AKTIV schlägt kürzeren KOMMEND-Teaser!
+    fake_html = """
+    <div>
+      <a href="/netto-marken-discount/prospekt-1">Netto Marken-Discount Prospekt aktuell 28.12. - 02.01.2027 jetzt ansehen</a>
+      <a href="/netto-marken-discount/prospekt-2">Netto Marken-Discount 04.01. - 09.01.</a>
+      <a href="/penny/prospekt-1">Penny 04.01. - 09.01.</a>
+    </div>
+    """
+    v_map = extract_meinprospekt_validity(BeautifulSoup(fake_html, "html.parser"), MEINPROSPEKT_URL, t_sat)
+    assert v_map["Netto Marken-Discount"] == ("28.12.2026", "02.01.2027", "page-active"), v_map
+    assert v_map["Penny"] == ("04.01.2027", "09.01.2027", "page-upcoming"), v_map
+
+    # extract_offer_dates_from_next_data: liest Angebotsdatum statt publishedAt / anderem Markt
+    fake_next = {
+        "props": {
+            "offers": [
+                {
+                    "title": "Monster Energy",
+                    "publishedFrom": "2027-01-01T10:00:00Z",
+                    "validityDates": {"from": "2026-12-27T23:00:00.000Z", "to": "2027-01-02T22:59:59.000Z"},
+                    "offerImages": [{"url": "https://content-media.bonial.biz/119350fa-33d2-4b65-af78-ef3d0b42fa6f/main.jpg"}],
+                },
+                {
+                    "title": "Monster Energy",
+                    "validityDates": {"from": "2027-01-04", "to": "2027-01-09"},
+                    "offerImages": [{"url": "https://content-media.bonial.biz/be2a098c-25d8-41ae-9aa8-f14172f25d84/main.jpg"}],
+                },
+            ]
+        }
+    }
+    jf, ju, _ = extract_offer_dates_from_next_data(
+        fake_next, "119350fa-33d2-4b65-af78-ef3d0b42fa6f", "Netto Marken-Discount", {"be2a098c-25d8-41ae-9aa8-f14172f25d84"}
+    )
+    assert (jf, ju) == ("28.12.2026", "02.01.2027"), (jf, ju)
+
+    # Nicht-generischer Bild-Dateiname
+    assert extract_non_generic_image_filename("https://content-media.bonial.biz/74bbdbb7-143b-42f4-a7fb-b0ef7cc5c820/d4741243-80cb-4751-b631-7188c52913ee.jpg?impolicy=SEO-OFFER") == "d4741243-80cb-4751-b631-7188c52913ee"
+    assert extract_non_generic_image_filename("https://content-media.bonial.biz/119350fa-33d2-4b65-af78-ef3d0b42fa6f/main.jpg") is None
+
+    # merge_all: behält AKTIV + KOMMEND getrennt, verwirft aber altes falsches Datum für dasselbe Bild!
+    new_run = [
+        {
+            "store": "Netto Marken-Discount",
+            "single_price": 0.99,
+            "price_no_app": 0.99,
+            "valid_from": "04.01.2027",
+            "valid_until": "09.01.2027",
+            "image_url": "https://content-media.bonial.biz/aaaa1111-1111-1111-1111-111111111111/main.jpg",
+            "source": "MeinProspekt (Vision)",
+            "_priority": 4,
+        },
+        {
+            "store": "Penny",
+            "single_price": 0.88,
+            "price_no_app": 0.88,
+            "valid_from": "28.12.2026",
+            "valid_until": "02.01.2027",
+            "image_url": "https://content-media.bonial.biz/be2a098c-25d8-41ae-9aa8-f14172f25d84/main.jpg",
+            "source": "MeinProspekt (Vision)",
+            "_priority": 4,
+        },
+    ]
+    prev_old = [
+        {
+            "store": "Netto Marken-Discount",
+            "single_price": 0.77,
+            "price_no_app": 0.77,
+            "valid_from": "28.12.2026",
+            "valid_until": "02.01.2027",
+            "image_url": "https://content-media.bonial.biz/bbbb2222-2222-2222-2222-222222222222/main.jpg",
+            "source": "MeinProspekt (Vision)",
+        },
+        {
+            # Altes falsches Datum für dasselbe Penny-Bild -> darf NICHT doppelt auftauchen!
+            "store": "Penny",
+            "single_price": 0.88,
+            "price_no_app": 0.88,
+            "valid_from": "04.01.2027",
+            "valid_until": "09.01.2027",
+            "image_url": "https://content-media.bonial.biz/be2a098c-25d8-41ae-9aa8-f14172f25d84/main.jpg",
+            "source": "MeinProspekt (Vision)",
+        },
+    ]
+    merged = merge_all(new_run, {}, t_sat, previous_active_deals=prev_old)
+    assert [(d["store"], d["valid_from"], d["valid_until"]) for d in merged] == [
+        ("Netto Marken-Discount", "28.12.2026", "02.01.2027"),
+        ("Penny", "28.12.2026", "02.01.2027"),
+        ("Netto Marken-Discount", "04.01.2027", "09.01.2027"),
+    ], merged
+
+    # Wenn derselbe Markt in zwei Wochen denselben Thumbnail-Dateinamen wiederverwendet (anderer Ordner), bleiben beide Deals erhalten
+    recycled_new = [{
+        "store": "Penny", "single_price": 0.99, "price_no_app": 0.99,
+        "valid_from": "04.01.2027", "valid_until": "09.01.2027",
+        "image_url": "https://content-media.bonial.biz/cccc3333-3333-3333-3333-333333333333/main.jpg",
+        "card_image_url": "https://content-media.bonial.biz/cccc3333-3333-3333-3333-333333333333/2365c31b-35be-4972-b17f-704d9d33d5c9.jpg",
+        "source": "MeinProspekt (Vision)", "_priority": 4,
+    }]
+    recycled_prev = [{
+        "store": "Penny", "single_price": 0.88, "price_no_app": 0.88,
+        "valid_from": "28.12.2026", "valid_until": "02.01.2027",
+        "image_url": "https://content-media.bonial.biz/dddd4444-4444-4444-4444-444444444444/main.jpg",
+        "card_image_url": "https://content-media.bonial.biz/dddd4444-4444-4444-4444-444444444444/2365c31b-35be-4972-b17f-704d9d33d5c9.jpg",
+        "source": "MeinProspekt (Vision)",
+    }]
+    recycled_merged = merge_all(recycled_new, {}, t_sat, previous_active_deals=recycled_prev)
+    assert len(recycled_merged) == 2, recycled_merged
+
+    print("Alle Cookie-, Datums-, Cache-, Merge-, Filter- & Ausfall-Tests OK!")
 
 
 def fetch_deals():
     t0 = time.monotonic()
     today = today_berlin()
-    vision_cache, vision_by_store, screenshot_cache = load_active_cached(today)
-    print(f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | Cache: {len(vision_cache)} Schlüssel, {len(screenshot_cache)} Screenshot")
+    vision_cache, vision_by_store, digest_cache, screenshot_cache, previous_active = load_active_cached(today)
+    print(
+        f"Aktives Datum (Berlin): {today.strftime('%d.%m.%Y')} | "
+        f"Cache: {len(vision_cache)} URL-Schlüssel, {len(digest_cache)} Hash-Schlüssel, "
+        f"{len(screenshot_cache)} Screenshot, {len(previous_active)} aktive Alt-Deals"
+    )
 
     t_mp = time.monotonic()
-    mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store)
+    mp_items = scrape_meinprospekt(today, vision_cache, vision_by_store, digest_cache=digest_cache)
     print(f"Zeit MeinProspekt (16 Hubs + Vision): {time.monotonic() - t_mp:.1f}s")
 
+    # Nur Märkte überspringen, für die bereits ein AKTUELL GÜLTIGES Vision-/Screenshot-Angebot vorliegt
+    def is_active_item(valid_from_str):
+        df = parse_date_de(valid_from_str)
+        return df is None or df <= today
+
     covered_stores = {
-        i["store"] for i in mp_items if i.get("_priority", 1) >= 3
-    } | {s for (s, _) in screenshot_cache}
+        i["store"] for i in mp_items
+        if i.get("_priority", 1) >= 3 and is_active_item(i.get("valid_from"))
+    } | {
+        s for (s, vf, _) in screenshot_cache if is_active_item(vf)
+    }
 
     t_fb = time.monotonic()
     fb_items = scrape_fallback_urls(today, skip_stores=covered_stores)
     print(f"Zeit Fallbacks: {time.monotonic() - t_fb:.1f}s")
 
-    final_deals = merge_all(mp_items + fb_items, screenshot_cache, today)
+    final_deals = merge_all(mp_items + fb_items, screenshot_cache, today, previous_active_deals=previous_active)
 
     output = {
         "updated_at": datetime.now(BERLIN_TZ).strftime("%d.%m.%Y %H:%M"),
@@ -2238,10 +2925,12 @@ def fetch_deals():
 
     print(f"Fertig in {time.monotonic() - t0:.1f}s: {len(final_deals)} gültige Angebote gespeichert.")
     for d in final_deals:
+        df = parse_date_de(d.get("valid_from"))
+        state = "KOMMEND" if (df is not None and df > today) else "AKTIV"
         print(
-            f" -> {d['store']}: ab {d['best_price']:.2f} € | "
+            f" -> [{state}] {d['store']}: ab {d['best_price']:.2f} € | "
             f"Staffeln={len(d['tiers'])} | App={d['app_price']} | OhneApp={d['price_no_app']} | "
-            f"bis {d.get('valid_until') or '-'} | Quelle: {d['source']} | Bild={d.get('image_url')}"
+            f"{d.get('valid_from') or '?'}–{d.get('valid_until') or '-'} | Quelle: {d['source']} | Bild={d.get('image_url')}"
         )
 
 
